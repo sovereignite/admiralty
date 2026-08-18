@@ -36,7 +36,7 @@ creates group-writable temp directories and the security checks reject them.
 - `kubernetes/sovereignite.io/trust/` — kustomize manifests (DaemonSet,
   namespace, service account).
 - `.ko.yaml` — ko build entry (`main: ./cmd/trust`, static, `CGO_ENABLED=0`).
-- `os/systemd/sovereignite-trust.service` — systemd unit.
+- `os/systemd/sovereignite-admiralty.service` — systemd unit.
 
 ## License
 

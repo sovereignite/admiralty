@@ -2,8 +2,8 @@
 
 [Unit]
 Description=Sovereignite trust and adoption service
-Requires=sovereignite-keymanager.service sovereignite-libp2p-init.service sovereignite-ipfs.service
-After=sovereignite-keymanager.service sovereignite-libp2p-init.service sovereignite-ipfs.service
+Requires=sovereignite-armory.service sovereignite-hull.service sovereignite-hold.service
+After=sovereignite-armory.service sovereignite-hull.service sovereignite-hold.service
 
 [Service]
 Type=simple
@@ -13,8 +13,8 @@ UMask=0077
 RuntimeDirectory=sovereignite/trust
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=no
-ExecStartPre=/usr/bin/test -x /usr/bin/sovereignite-trust
-ExecStart=/usr/bin/sovereignite-trust
+ExecStartPre=/usr/bin/test -x /usr/bin/sovereignite-admiralty
+ExecStart=/usr/bin/sovereignite-admiralty
 ExecStartPost=/opt/sovereignite/bin/sovereignite-wait-ready trust /run/sovereignite/trust/ready.json 60
 ExecStartPost=/usr/bin/test -s /run/sovereignite/discovery/config.env
 TimeoutStartSec=75s
