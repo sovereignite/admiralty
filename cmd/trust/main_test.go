@@ -18,8 +18,8 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/multiformats/go-multibase"
 
-	"github.com/sovereignite/keymanager"
-	"github.com/sovereignite/tpm"
+	"github.com/sovereignite/armory"
+	"github.com/sovereignite/anchor"
 )
 
 type stubBackend struct{}

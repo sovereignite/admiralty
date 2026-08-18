@@ -17,11 +17,11 @@ import (
 
 	"google.golang.org/grpc"
 
-	pb "github.com/sovereignite/api/v1"
+	pb "github.com/sovereignite/signal/v1"
 
-	"github.com/sovereignite/keymanager"
-	"github.com/sovereignite/tpm"
-	"github.com/sovereignite/trust"
+	"github.com/sovereignite/armory"
+	"github.com/sovereignite/anchor"
+	"github.com/sovereignite/admiralty"
 )
 
 var (

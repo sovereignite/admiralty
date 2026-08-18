@@ -14,10 +14,10 @@ exposes the store as a long-lived gRPC service backed by the sibling
 `keymanager` for TPM key/certificate management.
 
 Sibling modules
-[`github.com/sovereignite/keymanager`](https://github.com/sovereignite/keymanager),
-[`github.com/sovereignite/libp2p`](https://github.com/sovereignite/libp2p),
-[`github.com/sovereignite/tpm`](https://github.com/sovereignite/tpm), and
-[`github.com/sovereignite/api`](https://github.com/sovereignite/api) are
+[`github.com/sovereignite/armory`](https://github.com/sovereignite/armory),
+[`github.com/sovereignite/hull`](https://github.com/sovereignite/hull),
+[`github.com/sovereignite/anchor`](https://github.com/sovereignite/anchor), and
+[`github.com/sovereignite/signal`](https://github.com/sovereignite/signal) are
 resolved via local `replace` directives until they are published.
 
 ## Build & test

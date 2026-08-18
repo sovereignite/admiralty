@@ -1,26 +1,26 @@
-module github.com/sovereignite/trust
+module github.com/sovereignite/admiralty
 
 go 1.26.5
 
-replace github.com/sovereignite/api => ../api
+replace github.com/sovereignite/signal => ../signal
 
-replace github.com/sovereignite/keymanager => ../keymanager
+replace github.com/sovereignite/armory => ../armory
 
-replace github.com/sovereignite/libp2p => ../libp2p
+replace github.com/sovereignite/hull => ../hull
 
-replace github.com/sovereignite/shared => ../shared
+replace github.com/sovereignite/galley => ../galley
 
-replace github.com/sovereignite/tpm => ../tpm
+replace github.com/sovereignite/anchor => ../anchor
 
 require (
 	github.com/ipfs/go-cid v0.6.2
 	github.com/libp2p/go-libp2p/core v0.43.0-rc2
 	github.com/multiformats/go-multiaddr v0.16.1
 	github.com/multiformats/go-multibase v0.3.0
-	github.com/sovereignite/api v0.0.0-00010101000000-000000000000
-	github.com/sovereignite/keymanager v0.0.0-00010101000000-000000000000
-	github.com/sovereignite/libp2p v0.0.0-00010101000000-000000000000
-	github.com/sovereignite/tpm v0.0.0
+	github.com/sovereignite/signal v0.0.0-00010101000000-000000000000
+	github.com/sovereignite/armory v0.0.0-00010101000000-000000000000
+	github.com/sovereignite/hull v0.0.0-00010101000000-000000000000
+	github.com/sovereignite/anchor v0.0.0
 	google.golang.org/grpc v1.83.0
 	google.golang.org/protobuf v1.36.12
 )

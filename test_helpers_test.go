@@ -21,8 +21,8 @@ import (
 
 	libp2pcrypto "github.com/libp2p/go-libp2p/core/crypto"
 
-	"github.com/sovereignite/keymanager"
-	sovereignlibp2p "github.com/sovereignite/libp2p"
+	"github.com/sovereignite/armory"
+	sovereignlibp2p "github.com/sovereignite/hull"
 )
 
 var testNow = time.Date(2026, 7, 28, 12, 0, 0, 0, time.UTC)

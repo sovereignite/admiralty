@@ -16,7 +16,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sovereignite/keymanager"
+	"github.com/sovereignite/armory"
 )
 
 // --- Acceptance 1: Canonical IDs / trust domain ---

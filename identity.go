@@ -16,7 +16,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/multiformats/go-multibase"
 
-	sovereignlibp2p "github.com/sovereignite/libp2p"
+	sovereignlibp2p "github.com/sovereignite/hull"
 )
 
 const (

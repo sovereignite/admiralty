@@ -18,7 +18,7 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	pb "github.com/sovereignite/api/v1"
+	pb "github.com/sovereignite/signal/v1"
 )
 
 // TrustServer implements the sovereignite.v1.Trust gRPC service by delegating

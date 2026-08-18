@@ -16,7 +16,7 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/sovereignite/keymanager"
+	"github.com/sovereignite/armory"
 )
 
 const (

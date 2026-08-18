@@ -19,7 +19,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sovereignite/keymanager"
+	"github.com/sovereignite/armory"
 )
 
 const (

@@ -19,7 +19,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/multiformats/go-multiaddr"
 
-	sovereignlibp2p "github.com/sovereignite/libp2p"
+	sovereignlibp2p "github.com/sovereignite/hull"
 )
 
 const testHandle uint32 = 0x81000011
