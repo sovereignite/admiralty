@@ -1,0 +1,8 @@
+builds:
+  - id: trust
+    dir: .
+    main: ./cmd/trust
+    env:
+      - CGO_ENABLED=0
+    ldflags:
+      - -s -w
