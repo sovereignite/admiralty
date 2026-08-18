@@ -2,7 +2,7 @@
 //
 // Copyright (C) 2026 Sovereignite contributors
 
-package trust
+package admiralty
 
 import (
 	"context"
@@ -22,7 +22,7 @@ import (
 	libp2pcrypto "github.com/libp2p/go-libp2p/core/crypto"
 
 	"github.com/sovereignite/armory"
-	sovereignlibp2p "github.com/sovereignite/hull"
+	sovereign"github.com/sovereignite/hull"
 )
 
 var testNow = time.Date(2026, 7, 28, 12, 0, 0, 0, time.UTC)
@@ -45,7 +45,7 @@ func testIdentity(t *testing.T) (DeviceIdentity, ed25519.PrivateKey) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	derived, err := sovereignlibp2p.DerivePublicIdentity(
+	derived, err := hull.DerivePublicIdentity(
 		0x81000011,
 		libp2pPublic,
 	)
@@ -254,10 +254,10 @@ type softwareKeyManager struct {
 	caPublic      ed25519.PublicKey
 	caPrivate     ed25519.PrivateKey
 	devicePublic  ed25519.PublicKey
-	requests      []keymanager.CertificateRequest
+	requests      []armory.CertificateRequest
 	issueErr      error
-	customRole    keymanager.Role
-	customPurpose keymanager.KeyPurpose
+	customRole    armory.Role
+	customPurpose armory.KeyPurpose
 	mu            sync.Mutex
 }
 
@@ -279,30 +279,30 @@ func newSoftwareKeyManager(
 
 func (m *softwareKeyManager) Metadata(
 	_ context.Context,
-	role keymanager.Role,
-) (keymanager.KeyMetadata, error) {
+	role armory.Role,
+) (armory.KeyMetadata, error) {
 	var (
 		public  crypto.PublicKey
-		purpose keymanager.KeyPurpose
+		purpose armory.KeyPurpose
 	)
 	switch {
-	case role == keymanager.RoleDeviceRootCA && m.customRole == role:
+	case role == armory.RoleDeviceRootCA && m.customRole == role:
 		public = m.caPublic
 		purpose = m.customPurpose
-	case role == keymanager.RoleDeviceRootCA:
+	case role == armory.RoleDeviceRootCA:
 		public = m.caPublic
-		purpose = keymanager.PurposeCertificateAuthority
-	case role == keymanager.RoleDeviceIPNSIdentity:
+		purpose = armory.PurposeCertificateAuthority
+	case role == armory.RoleDeviceIPNSIdentity:
 		public = m.devicePublic
-		purpose = keymanager.PurposeDeviceIPNSIdentity
+		purpose = armory.PurposeDeviceIPNSIdentity
 	default:
-		return keymanager.KeyMetadata{}, errors.New("unknown role")
+		return armory.KeyMetadata{}, errors.New("unknown role")
 	}
 	der, err := x509.MarshalPKIXPublicKey(public)
 	if err != nil {
-		return keymanager.KeyMetadata{}, err
+		return armory.KeyMetadata{}, err
 	}
-	return keymanager.KeyMetadata{
+	return armory.KeyMetadata{
 		Role:         role,
 		Purpose:      purpose,
 		PublicKeyDER: der,
@@ -311,7 +311,7 @@ func (m *softwareKeyManager) Metadata(
 
 func (m *softwareKeyManager) IssueCertificate(
 	_ context.Context,
-	request keymanager.CertificateRequest,
+	request armory.CertificateRequest,
 ) ([]byte, error) {
 	m.mu.Lock()
 	m.requests = append(m.requests, request)

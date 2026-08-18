@@ -2,7 +2,7 @@
 //
 // Copyright (C) 2026 Sovereignite contributors
 
-package trust
+package admiralty
 
 import (
 	"bytes"
@@ -28,8 +28,8 @@ const (
 // CertificateKeyManager is the narrow TPM-backed certificate boundary. The
 // Trust service never receives a crypto.Signer or private-key bytes.
 type CertificateKeyManager interface {
-	Metadata(context.Context, keymanager.Role) (keymanager.KeyMetadata, error)
-	IssueCertificate(context.Context, keymanager.CertificateRequest) ([]byte, error)
+	Metadata(context.Context, armory.Role) (armory.KeyMetadata, error)
+	IssueCertificate(context.Context, armory.CertificateRequest) ([]byte, error)
 }
 
 // FederationMaterial contains verified public remote CA input supplied by the
@@ -82,12 +82,12 @@ func caPublicKey(
 	if isNil(manager) {
 		return nil, errors.New("TPM-backed certificate key manager is unavailable")
 	}
-	metadata, err := manager.Metadata(ctx, keymanager.RoleDeviceRootCA)
+	metadata, err := manager.Metadata(ctx, armory.RoleDeviceRootCA)
 	if err != nil {
 		return nil, fmt.Errorf("load TPM CA public metadata: %w", err)
 	}
-	if metadata.Role != keymanager.RoleDeviceRootCA ||
-		metadata.Purpose != keymanager.PurposeCertificateAuthority ||
+	if metadata.Role != armory.RoleDeviceRootCA ||
+		metadata.Purpose != armory.PurposeCertificateAuthority ||
 		len(metadata.PublicKeyDER) == 0 {
 		return nil, errors.New("TPM CA public metadata has an invalid role or purpose")
 	}
@@ -126,8 +126,8 @@ func issueLocalCA(
 		MaxPathLen:            1,
 		PublicKey:             publicKey,
 	}
-	encoded, err := manager.IssueCertificate(ctx, keymanager.CertificateRequest{
-		Role:             keymanager.RoleDeviceRootCA,
+	encoded, err := manager.IssueCertificate(ctx, armory.CertificateRequest{
+		Role:             armory.RoleDeviceRootCA,
 		Profile:          profileDeviceCA,
 		Template:         template,
 		Parent:           template,
@@ -188,8 +188,8 @@ func issueMTLSLeaf(
 		IsCA:                  false,
 		URIs:                  []*url.URL{spiffeURI},
 	}
-	encoded, err := manager.IssueCertificate(ctx, keymanager.CertificateRequest{
-		Role:             keymanager.RoleDeviceRootCA,
+	encoded, err := manager.IssueCertificate(ctx, armory.CertificateRequest{
+		Role:             armory.RoleDeviceRootCA,
 		Profile:          profileMTLSLeaf,
 		Template:         template,
 		Parent:           parent,
@@ -239,8 +239,8 @@ func issueCrossCertificate(
 		MaxPathLenZero:        true,
 		SubjectKeyId:          remote.SubjectKeyId,
 	}
-	encoded, err := manager.IssueCertificate(ctx, keymanager.CertificateRequest{
-		Role:             keymanager.RoleDeviceRootCA,
+	encoded, err := manager.IssueCertificate(ctx, armory.CertificateRequest{
+		Role:             armory.RoleDeviceRootCA,
 		Profile:          profileCrossCertificate,
 		Template:         template,
 		Parent:           parent,

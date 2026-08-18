@@ -2,7 +2,7 @@
 //
 // Copyright (C) 2026 Sovereignite contributors
 
-package trust
+package admiralty
 
 import (
 	"crypto/x509"

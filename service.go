@@ -2,7 +2,7 @@
 //
 // Copyright (C) 2026 Sovereignite contributors
 
-package trust
+package admiralty
 
 import (
 	"context"
@@ -457,13 +457,13 @@ func (s *Service) IssueLocalMTLSCertificate(ctx context.Context) ([]byte, error)
 	}
 	metadata, err := s.config.KeyManager.Metadata(
 		ctx,
-		keymanager.RoleDeviceIPNSIdentity,
+		armory.RoleDeviceIPNSIdentity,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("load local device public key: %w", err)
 	}
-	if metadata.Role != keymanager.RoleDeviceIPNSIdentity ||
-		metadata.Purpose != keymanager.PurposeDeviceIPNSIdentity {
+	if metadata.Role != armory.RoleDeviceIPNSIdentity ||
+		metadata.Purpose != armory.PurposeDeviceIPNSIdentity {
 		return nil, errors.New("local device public key has an invalid role or purpose")
 	}
 	publicKey, err := x509.ParsePKIXPublicKey(metadata.PublicKeyDER)

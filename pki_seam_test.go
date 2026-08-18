@@ -2,7 +2,7 @@
 //
 // Copyright (C) 2026 Sovereignite contributors
 
-package trust
+package admiralty
 
 import (
 	"bytes"
@@ -164,10 +164,10 @@ func TestCertificateIssuanceGoesThroughTPMBoundary(t *testing.T) {
 	if len(manager.requests) != 2 {
 		t.Fatalf("key manager requests = %d, want 2", len(manager.requests))
 	}
-	if manager.requests[0].Role != keymanager.RoleDeviceRootCA {
+	if manager.requests[0].Role != armory.RoleDeviceRootCA {
 		t.Fatalf("CA request role = %q, want RoleDeviceRootCA", manager.requests[0].Role)
 	}
-	if manager.requests[1].Role != keymanager.RoleDeviceRootCA {
+	if manager.requests[1].Role != armory.RoleDeviceRootCA {
 		t.Fatalf("leaf request role = %q, want RoleDeviceRootCA", manager.requests[1].Role)
 	}
 }
@@ -179,8 +179,8 @@ func TestTPMKeyManagerRejectsNonCertificatePurpose(t *testing.T) {
 	manager := newSoftwareKeyManagerWithPurpose(
 		t,
 		localPrivate,
-		keymanager.RoleDeviceRootCA,
-		keymanager.KeyPurpose("non-certificate"),
+		armory.RoleDeviceRootCA,
+		armory.KeyPurpose("non-certificate"),
 	)
 	policy := AuthorizationPolicyFunc(func(
 		_ context.Context,
@@ -1218,8 +1218,8 @@ func TestFederateRejectsNonCanonicalTrustDomain(t *testing.T) {
 func newSoftwareKeyManagerWithPurpose(
 	t *testing.T,
 	devicePrivate ed25519.PrivateKey,
-	role keymanager.Role,
-	purpose keymanager.KeyPurpose,
+	role armory.Role,
+	purpose armory.KeyPurpose,
 ) *softwareKeyManager {
 	t.Helper()
 	caPublic, caPrivate, err := ed25519.GenerateKey(rand.Reader)

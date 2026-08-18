@@ -24,32 +24,32 @@ import (
 
 type stubBackend struct{}
 
-func (stubBackend) Supports(context.Context, tpm.Algorithm) error {
+func (stubBackend) Supports(context.Context, anchor.Algorithm) error {
 	return nil
 }
 
 func (stubBackend) CreatePersistent(
-	context.Context, tpm.Handle, tpm.Template, tpm.PreparePersistent,
-) (tpm.Public, error) {
-	return tpm.Public{}, errors.New("stub TPM: create not supported")
+	context.Context, anchor.Handle, anchor.Template, anchor.PreparePersistent,
+) (anchor.Public, error) {
+	return anchor.Public{}, errors.New("stub TPM: create not supported")
 }
 
 func (stubBackend) ReadPublic(
-	context.Context, tpm.Handle,
-) (tpm.Public, error) {
-	return tpm.Public{}, tpm.ErrHandleNotFound
+	context.Context, anchor.Handle,
+) (anchor.Public, error) {
+	return anchor.Public{}, anchor.ErrHandleNotFound
 }
 
 func (stubBackend) Sign(
-	context.Context, tpm.SignRequest,
+	context.Context, anchor.SignRequest,
 ) ([]byte, error) {
 	return nil, errors.New("stub TPM: sign not supported")
 }
 
 func (stubBackend) EvictPersistent(
-	context.Context, tpm.ObjectReference,
+	context.Context, anchor.ObjectReference,
 ) error {
-	return tpm.ErrHandleNotFound
+	return anchor.ErrHandleNotFound
 }
 
 func (stubBackend) Close() error { return nil }
@@ -95,20 +95,20 @@ func installStubTPM(t *testing.T) {
 		newKeyStore = origNewKeyStore
 		newManager = origNewManager
 	})
-	openTPM = func(tpm.GoTPMConfig) (tpm.Backend, error) {
+	openTPM = func(anchor.GoTPMConfig) (anchor.Backend, error) {
 		return stubBackend{}, nil
 	}
-	newKeyStore = func(path string) (*keymanager.FileStore, error) {
-		return keymanager.NewFileStore(path)
+	newKeyStore = func(path string) (*armory.FileStore, error) {
+		return armory.NewFileStore(path)
 	}
 	newManager = func(
-		backend tpm.Backend,
-		store keymanager.Store,
-		policies []keymanager.RolePolicy,
-		certificatePolicy keymanager.CertificatePolicy,
-		clock keymanager.Clock,
-	) (*keymanager.Manager, error) {
-		return keymanager.NewManager(backend, store, policies, certificatePolicy, clock)
+		backend anchor.Backend,
+		store armory.Store,
+		policies []armory.RolePolicy,
+		certificatePolicy armory.CertificatePolicy,
+		clock armory.Clock,
+	) (*armory.Manager, error) {
+		return armory.NewManager(backend, store, policies, certificatePolicy, clock)
 	}
 }
 
@@ -150,12 +150,12 @@ func TestRunFailsClosedWhenKeyManagerUnavailable(t *testing.T) {
 	origOpenTPM := openTPM
 	t.Cleanup(func() { openTPM = origOpenTPM })
 
-	openTPM = func(tpm.GoTPMConfig) (tpm.Backend, error) {
-		return nil, tpm.ErrAdapterUnavailable
+	openTPM = func(anchor.GoTPMConfig) (anchor.Backend, error) {
+		return nil, anchor.ErrAdapterUnavailable
 	}
 
 	err := run(nil, context.Background())
-	if !errors.Is(err, tpm.ErrAdapterUnavailable) {
+	if !errors.Is(err, anchor.ErrAdapterUnavailable) {
 		t.Fatalf("run() error = %v, want adapter unavailable", err)
 	}
 }
@@ -165,7 +165,7 @@ func TestRunRejectsUnplannedCommands(t *testing.T) {
 
 	origOpenTPM := openTPM
 	t.Cleanup(func() { openTPM = origOpenTPM })
-	openTPM = func(tpm.GoTPMConfig) (tpm.Backend, error) {
+	openTPM = func(anchor.GoTPMConfig) (anchor.Backend, error) {
 		return stubBackend{}, nil
 	}
 

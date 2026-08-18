@@ -25,12 +25,12 @@ import (
 )
 
 var (
-	openTPM     = tpm.OpenGoTPM
-	newKeyStore = keymanager.NewFileStore
-	newManager  = keymanager.NewManager
+	openTPM     = anchor.OpenGoTPM
+	newKeyStore = armory.NewFileStore
+	newManager  = armory.NewManager
 )
 
-// systemClock satisfies trust.Clock without exporting the internal type.
+// systemClock satisfies admiralty.Clock without exporting the internal type.
 type systemClock struct{}
 
 func (systemClock) Now() time.Time { return time.Now() }
@@ -74,17 +74,17 @@ func run(arguments []string, testCtx context.Context) error {
 	canonicalIPNS := os.Getenv("SOVEREIGNITE_CANONICAL_IPNS")
 	peerID := os.Getenv("SOVEREIGNITE_PEER_ID")
 
-	var identity trust.DeviceIdentity
+	var identity admiralty.DeviceIdentity
 	if canonicalIPNS != "" && peerID != "" {
 		var err error
-		identity, err = trust.DeriveDeviceIdentity(canonicalIPNS, peerID)
+		identity, err = admiralty.DeriveDeviceIdentity(canonicalIPNS, peerID)
 		if err != nil {
 			slog.Error("configure trust identity from environment", "error", err)
 			return err
 		}
 	} else {
 		slog.Warn("no identity configured, using ephemeral test identity")
-		identity = trust.DeviceIdentity{
+		identity = admiralty.DeviceIdentity{
 			CanonicalIPNS: "k2k4r8juhvoclkyr8tep6jfbl13v3fm8bxv8e5s84v9669rjx9iogc80",
 			PeerID:        "12D3KooWDpJ7As7HWAwsi8HqjThL0jzRT7rXt3jHkRQdRGaGR1ka",
 			TrustDomain:   "k2k4r8juhvoclkyr8tep6jfbl13v3fm8bxv8e5s84v9669rjx9iogc80",
@@ -99,13 +99,13 @@ func run(arguments []string, testCtx context.Context) error {
 	}
 	defer func() { _ = os.RemoveAll(stateDir) }()
 
-	store, err := trust.NewFileStore(stateDir + "/state.json")
+	store, err := admiralty.NewFileStore(stateDir + "/state.json")
 	if err != nil {
 		slog.Error("configure trust state store", "error", err)
 		return err
 	}
 
-	backend, err := openTPM(tpm.GoTPMConfig{
+	backend, err := openTPM(anchor.GoTPMConfig{
 		DevicePath: strings.TrimSpace(*tpmDevice),
 	})
 	if err != nil {
@@ -121,7 +121,7 @@ func run(arguments []string, testCtx context.Context) error {
 	km, err := newManager(
 		backend,
 		kms,
-		keymanager.DefaultPolicies(),
+		armory.DefaultPolicies(),
 		nil,
 		nil,
 	)
@@ -132,11 +132,11 @@ func run(arguments []string, testCtx context.Context) error {
 		return err
 	}
 
-	svc, err := trust.NewService(trust.ServiceConfig{
+	svc, err := admiralty.NewService(admiralty.ServiceConfig{
 		Identity:                   identity,
 		Store:                      store,
 		KeyManager:                 km,
-		Policy:                     trust.AuthorizationPolicyFunc(nil),
+		Policy:                     admiralty.AuthorizationPolicyFunc(nil),
 		FederationMaterial:         nil,
 		PublicSnapshotBuilder:      nil,
 		Publisher:                  nil,
@@ -157,7 +157,7 @@ func run(arguments []string, testCtx context.Context) error {
 	}
 
 	grpcServer := grpc.NewServer()
-	pb.RegisterTrustServer(grpcServer, trust.NewTrustServer(svc))
+	pb.RegisterTrustServer(grpcServer, admiralty.NewTrustServer(svc))
 
 	go func() {
 		slog.Info("trust gRPC server listening", "address", listener.Addr().String())

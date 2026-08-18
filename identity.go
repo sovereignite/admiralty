@@ -4,7 +4,7 @@
 
 // Package trust owns Sovereignite SPIFFE identity, adoption, ownership,
 // certificate, revocation, federation, and public trust-state publication.
-package trust
+package admiralty
 
 import (
 	"errors"
@@ -16,7 +16,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/multiformats/go-multibase"
 
-	sovereignlibp2p "github.com/sovereignite/hull"
+	"github.com/sovereignite/hull"
 )
 
 const (
@@ -143,7 +143,7 @@ func parseCanonicalIPNS(canonicalIPNS string) (string, cid.Cid, error) {
 			"IPNS identifier must be lowercase canonical text without an /ipns/ prefix",
 		)
 	}
-	if err := sovereignlibp2p.ValidateHostnameLabel(canonicalIPNS); err != nil {
+	if err := hull.ValidateHostnameLabel(canonicalIPNS); err != nil {
 		return "", cid.Undef, fmt.Errorf("IPNS trust domain: %w", err)
 	}
 	keyCID, err := cid.Decode(canonicalIPNS)

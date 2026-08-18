@@ -2,7 +2,7 @@
 //
 // Copyright (C) 2026 Sovereignite contributors
 
-package trust
+package admiralty
 
 import (
 	"crypto/ed25519"
@@ -19,7 +19,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/multiformats/go-multiaddr"
 
-	sovereignlibp2p "github.com/sovereignite/hull"
+	sovereign"github.com/sovereignite/hull"
 )
 
 const testHandle uint32 = 0x81000011
@@ -61,7 +61,7 @@ func TestMapAddrInfoToIdentityRecordBindsPeerIDAndAddresses(t *testing.T) {
 	t.Parallel()
 
 	public, _, _ := testKeyPair(t)
-	derived, err := sovereignlibp2p.DerivePublicIdentity(testHandle, public)
+	derived, err := hull.DerivePublicIdentity(testHandle, public)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func TestMapAddrInfoToIdentityRecordPublicKeyMapping(t *testing.T) {
 	t.Parallel()
 
 	public, _, _ := testKeyPair(t)
-	derived, err := sovereignlibp2p.DerivePublicIdentity(testHandle, public)
+	derived, err := hull.DerivePublicIdentity(testHandle, public)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +140,7 @@ func TestMapAddrInfoToIdentityRecordNoPrivateKey(t *testing.T) {
 	t.Parallel()
 
 	public, _, _ := testKeyPair(t)
-	derived, err := sovereignlibp2p.DerivePublicIdentity(testHandle, public)
+	derived, err := hull.DerivePublicIdentity(testHandle, public)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +178,7 @@ func TestMapAddrInfoToIdentityRecordTPMHandleReference(t *testing.T) {
 	t.Parallel()
 
 	public, _, _ := testKeyPair(t)
-	derived, err := sovereignlibp2p.DerivePublicIdentity(testHandle, public)
+	derived, err := hull.DerivePublicIdentity(testHandle, public)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +209,7 @@ func TestMapAddrInfoToIdentityRecordRejectsInvalidHandle(t *testing.T) {
 	t.Parallel()
 
 	public, _, _ := testKeyPair(t)
-	derived, err := sovereignlibp2p.DerivePublicIdentity(testHandle, public)
+	derived, err := hull.DerivePublicIdentity(testHandle, public)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +234,7 @@ func TestMapAddrInfoToIdentityRecordSPIFFEDerivation(t *testing.T) {
 	t.Parallel()
 
 	public, _, _ := testKeyPair(t)
-	derived, err := sovereignlibp2p.DerivePublicIdentity(testHandle, public)
+	derived, err := hull.DerivePublicIdentity(testHandle, public)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +265,7 @@ func TestMapPeerRecordToIdentityRecordUpdatesSequence(t *testing.T) {
 	t.Parallel()
 
 	public, _, _ := testKeyPair(t)
-	derived, err := sovereignlibp2p.DerivePublicIdentity(testHandle, public)
+	derived, err := hull.DerivePublicIdentity(testHandle, public)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +305,7 @@ func TestMapPeerRecordToIdentityRecordRejectsStaleEnvelope(t *testing.T) {
 	t.Parallel()
 
 	public, _, _ := testKeyPair(t)
-	derived, err := sovereignlibp2p.DerivePublicIdentity(testHandle, public)
+	derived, err := hull.DerivePublicIdentity(testHandle, public)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,7 +340,7 @@ func TestX509SVIDMapping(t *testing.T) {
 	t.Parallel()
 
 	public, private, _ := testKeyPair(t)
-	derived, err := sovereignlibp2p.DerivePublicIdentity(testHandle, public)
+	derived, err := hull.DerivePublicIdentity(testHandle, public)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -404,7 +404,7 @@ func TestPhaseTransitionPendingToActive(t *testing.T) {
 	t.Parallel()
 
 	public, _, _ := testKeyPair(t)
-	derived, err := sovereignlibp2p.DerivePublicIdentity(testHandle, public)
+	derived, err := hull.DerivePublicIdentity(testHandle, public)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -454,7 +454,7 @@ func TestPhaseTransitionActiveToRevoked(t *testing.T) {
 	t.Parallel()
 
 	public, _, _ := testKeyPair(t)
-	derived, err := sovereignlibp2p.DerivePublicIdentity(testHandle, public)
+	derived, err := hull.DerivePublicIdentity(testHandle, public)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -495,7 +495,7 @@ func TestPhaseTransitionRejectsInvalidTransitions(t *testing.T) {
 	t.Parallel()
 
 	public, _, _ := testKeyPair(t)
-	derived, err := sovereignlibp2p.DerivePublicIdentity(testHandle, public)
+	derived, err := hull.DerivePublicIdentity(testHandle, public)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -544,7 +544,7 @@ func TestGenerationTracking(t *testing.T) {
 	t.Parallel()
 
 	public, _, _ := testKeyPair(t)
-	derived, err := sovereignlibp2p.DerivePublicIdentity(testHandle, public)
+	derived, err := hull.DerivePublicIdentity(testHandle, public)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -592,7 +592,7 @@ func TestValidateIdentityRecordRejectsMismatchedPeerID(t *testing.T) {
 	t.Parallel()
 
 	public, _, _ := testKeyPair(t)
-	derived, err := sovereignlibp2p.DerivePublicIdentity(testHandle, public)
+	derived, err := hull.DerivePublicIdentity(testHandle, public)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -640,7 +640,7 @@ func TestValidateHandleOwnershipRejectsForeignHandle(t *testing.T) {
 	t.Parallel()
 
 	public, _, _ := testKeyPair(t)
-	derived, err := sovereignlibp2p.DerivePublicIdentity(testHandle, public)
+	derived, err := hull.DerivePublicIdentity(testHandle, public)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -675,7 +675,7 @@ func TestValidateIdentityRecordRejectsStaleGeneration(t *testing.T) {
 	t.Parallel()
 
 	public, _, _ := testKeyPair(t)
-	derived, err := sovereignlibp2p.DerivePublicIdentity(testHandle, public)
+	derived, err := hull.DerivePublicIdentity(testHandle, public)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -707,7 +707,7 @@ func TestValidateIdentityRecordAcceptsValidRecord(t *testing.T) {
 	t.Parallel()
 
 	public, _, _ := testKeyPair(t)
-	derived, err := sovereignlibp2p.DerivePublicIdentity(testHandle, public)
+	derived, err := hull.DerivePublicIdentity(testHandle, public)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -737,7 +737,7 @@ func TestIdentityRecordToProtoMapping(t *testing.T) {
 	t.Parallel()
 
 	public, _, _ := testKeyPair(t)
-	derived, err := sovereignlibp2p.DerivePublicIdentity(testHandle, public)
+	derived, err := hull.DerivePublicIdentity(testHandle, public)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -773,7 +773,7 @@ func TestRoundTripFromLibp2pToRecordAndBack(t *testing.T) {
 	t.Parallel()
 
 	public, _, _ := testKeyPair(t)
-	derived, err := sovereignlibp2p.DerivePublicIdentity(testHandle, public)
+	derived, err := hull.DerivePublicIdentity(testHandle, public)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -821,7 +821,7 @@ func TestMapAddrInfoToIdentityRecordPopulatesAddrs(t *testing.T) {
 	t.Parallel()
 
 	public, _, _ := testKeyPair(t)
-	derived, err := sovereignlibp2p.DerivePublicIdentity(testHandle, public)
+	derived, err := hull.DerivePublicIdentity(testHandle, public)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -859,7 +859,7 @@ func TestMapPeerRecordToIdentityRecordSetsPeerRecordSequence(t *testing.T) {
 	t.Parallel()
 
 	public, _, _ := testKeyPair(t)
-	derived, err := sovereignlibp2p.DerivePublicIdentity(testHandle, public)
+	derived, err := hull.DerivePublicIdentity(testHandle, public)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -899,7 +899,7 @@ func TestValidateIdentityRecordRejectsEmptyAddrs(t *testing.T) {
 	t.Parallel()
 
 	public, _, _ := testKeyPair(t)
-	derived, err := sovereignlibp2p.DerivePublicIdentity(testHandle, public)
+	derived, err := hull.DerivePublicIdentity(testHandle, public)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -930,7 +930,7 @@ func TestValidateIdentityRecordRejectsInvalidMultiaddr(t *testing.T) {
 	t.Parallel()
 
 	public, _, _ := testKeyPair(t)
-	derived, err := sovereignlibp2p.DerivePublicIdentity(testHandle, public)
+	derived, err := hull.DerivePublicIdentity(testHandle, public)
 	if err != nil {
 		t.Fatal(err)
 	}
