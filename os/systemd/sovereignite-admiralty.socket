@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+[Unit]
+Description=Sovereignite trust and adoption socket
+# The Kubernetes machine boots the same /usr; these services belong to the host.
+ConditionVirtualization=!container
+
+[Socket]
+ListenStream=/run/sovereignite/admiralty.sock
+SocketMode=0600
+
+[Install]
+WantedBy=sockets.target

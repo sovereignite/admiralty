@@ -536,6 +536,40 @@ func (s *Service) IssueLocalMTLSCertificate(ctx context.Context) ([]byte, error)
 	return slices.Clone(encoded), nil
 }
 
+// CreateDeviceCA returns the active device CA and the machine's own valid mTLS
+// certificate, and creates the ones that do not exist.
+func (s *Service) CreateDeviceCA(ctx context.Context) ([]byte, []byte, error) {
+	current, now, err := s.currentState(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	ca := current.ActiveCACertificate
+	if len(ca) == 0 {
+		ca, err = s.InitializeLocalCA(ctx)
+		if err != nil {
+			return nil, nil, fmt.Errorf("create device CA: %w", err)
+		}
+	}
+	var device CertificateRecord
+	for _, record := range current.Certificates {
+		if record.SPIFFEID == s.config.Identity.SPIFFEID &&
+			record.Status == CertificateStatusActive &&
+			!now.Before(record.NotBefore) &&
+			now.Before(record.NotAfter) &&
+			record.NotAfter.After(device.NotAfter) {
+			device = record
+		}
+	}
+	if len(device.DER) != 0 {
+		return ca, device.DER, nil
+	}
+	issued, err := s.IssueLocalMTLSCertificate(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("issue device certificate: %w", err)
+	}
+	return ca, issued, nil
+}
+
 // Federate creates exactly one directed local-to-remote hub/spoke edge and a
 // TPM-signed cross-certificate. No reverse, transitive, authorization, or route
 // edge is inferred.

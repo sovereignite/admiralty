@@ -17,15 +17,16 @@ require (
 	github.com/libp2p/go-libp2p/core v0.43.0-rc2
 	github.com/multiformats/go-multiaddr v0.16.1
 	github.com/multiformats/go-multibase v0.3.0
-	github.com/sovereignite/signal v0.0.0-00010101000000-000000000000
 	github.com/sovereignite/armory v0.0.0-00010101000000-000000000000
+	github.com/sovereignite/galley v0.0.0-00010101000000-000000000000
 	github.com/sovereignite/hull v0.0.0-00010101000000-000000000000
-	github.com/sovereignite/anchor v0.0.0
+	github.com/sovereignite/signal v0.0.0
 	google.golang.org/grpc v1.83.0
 	google.golang.org/protobuf v1.36.12
 )
 
 require (
+	github.com/coreos/go-systemd/v22 v22.8.0 // indirect
 	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.0 // indirect
 	github.com/godbus/dbus/v5 v5.2.2 // indirect
 	github.com/google/go-tpm v0.9.8 // indirect
@@ -38,6 +39,7 @@ require (
 	github.com/multiformats/go-multicodec v0.9.1 // indirect
 	github.com/multiformats/go-multihash v0.2.3 // indirect
 	github.com/multiformats/go-varint v0.1.0 // indirect
+	github.com/sovereignite/anchor v0.0.0 // indirect
 	github.com/spaolacci/murmur3 v1.1.0 // indirect
 	golang.org/x/crypto v0.53.0 // indirect
 	golang.org/x/exp v0.0.0-20250606033433-dcc06ee1d476 // indirect

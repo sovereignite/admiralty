@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -22,16 +23,93 @@ import (
 )
 
 // TrustServer implements the sovereignite.v1.Trust gRPC service by delegating
-// to the trust domain Service. Every mutating RPC extracts the mTLS peer from
-// the gRPC transport credentials and forwards it to the domain layer.
+// to the trust domain Service. Every RPC a remote peer uses extracts the mTLS
+// peer from the gRPC transport credentials and forwards it to the domain layer.
 type TrustServer struct {
 	pb.UnimplementedTrustServer
+
+	open func(context.Context, DeviceIdentity) (*Service, error)
+
+	mu      sync.Mutex
 	service *Service
 }
 
 // NewTrustServer wraps a pre-configured trust Service for gRPC exposure.
 func NewTrustServer(svc *Service) *TrustServer {
 	return &TrustServer{service: svc}
+}
+
+// NewTrustServerForSetup returns a server that opens the trust service for the
+// identity in the first CreateDeviceCA call.
+func NewTrustServerForSetup(
+	open func(context.Context, DeviceIdentity) (*Service, error),
+) *TrustServer {
+	return &TrustServer{open: open}
+}
+
+// CreateDeviceCA returns the device CA and the machine's own certificate, and
+// creates the ones that do not exist.
+func (s *TrustServer) CreateDeviceCA(
+	ctx context.Context,
+	req *pb.CreateDeviceCARequest,
+) (*pb.CreateDeviceCAResponse, error) {
+	identity, err := DeriveDeviceIdentity(req.GetIpnsName(), req.GetPeerId())
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	service, err := s.serviceFor(ctx, identity)
+	if err != nil {
+		return nil, err
+	}
+	ca, device, err := service.CreateDeviceCA(ctx)
+	if err != nil {
+		return nil, translateError(err)
+	}
+	relationships, err := service.GetTrustRelationships()
+	if err != nil {
+		return nil, translateError(err)
+	}
+	adoptionState := pb.AdoptionState_ADOPTION_STATE_UNADOPTED
+	if len(relationships) != 0 {
+		adoptionState = pb.AdoptionState_ADOPTION_STATE_ADOPTED
+	}
+	return &pb.CreateDeviceCAResponse{
+		CaCertificateDer:     ca,
+		DeviceCertificateDer: device,
+		AdoptionState:        adoptionState,
+	}, nil
+}
+
+func (s *TrustServer) serviceFor(
+	ctx context.Context,
+	identity DeviceIdentity,
+) (*Service, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.service == nil {
+		service, err := s.open(ctx, identity)
+		if err != nil {
+			return nil, translateError(err)
+		}
+		s.service = service
+	}
+	if s.service.config.Identity != identity {
+		return nil, status.Errorf(
+			codes.FailedPrecondition,
+			"this machine already is %s",
+			s.service.config.Identity.PeerID,
+		)
+	}
+	return s.service, nil
+}
+
+func (s *TrustServer) opened() (*Service, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.service == nil {
+		return nil, status.Error(codes.FailedPrecondition, "the device CA has not been created")
+	}
+	return s.service, nil
 }
 
 // AdoptDevice accepts an mTLS-authenticated adoption request and creates or
@@ -51,13 +129,17 @@ func (s *TrustServer) AdoptDevice(
 	if err != nil {
 		return nil, status.Error(codes.Unauthenticated, err.Error())
 	}
-	record, err := s.service.AdoptDevice(ctx, state, peerID)
+	service, err := s.opened()
+	if err != nil {
+		return nil, err
+	}
+	record, err := service.AdoptDevice(ctx, state, peerID)
 	if err != nil {
 		return nil, translateError(err)
 	}
 	return &pb.AdoptDeviceResponse{
 		State:        pb.AdoptionState_ADOPTION_STATE_ADOPTED,
-		Relationship: relationshipToProto(record, s.service.config.Identity.TrustDomain),
+		Relationship: relationshipToProto(record, service.config.Identity.TrustDomain),
 	}, nil
 }
 
@@ -67,11 +149,15 @@ func (s *TrustServer) GetTrustRelationships(
 	ctx context.Context,
 	_ *emptypb.Empty,
 ) (*pb.TrustRelationshipsResponse, error) {
-	relationships, err := s.service.GetTrustRelationships()
+	service, err := s.opened()
+	if err != nil {
+		return nil, err
+	}
+	relationships, err := service.GetTrustRelationships()
 	if err != nil {
 		return nil, translateError(err)
 	}
-	federations, err := s.service.GetFederations()
+	federations, err := service.GetFederations()
 	if err != nil {
 		return nil, translateError(err)
 	}
@@ -79,7 +165,7 @@ func (s *TrustServer) GetTrustRelationships(
 	for _, r := range relationships {
 		protoRelationships = append(
 			protoRelationships,
-			relationshipToProto(r, s.service.config.Identity.TrustDomain),
+			relationshipToProto(r, service.config.Identity.TrustDomain),
 		)
 	}
 	protoFederations := make([]*pb.Federation, 0, len(federations))
@@ -109,7 +195,11 @@ func (s *TrustServer) RevokeTrust(
 	if err != nil {
 		return nil, status.Error(codes.Unauthenticated, err.Error())
 	}
-	if err := s.service.RevokeTrust(ctx, state, relationshipID); err != nil {
+	service, err := s.opened()
+	if err != nil {
+		return nil, err
+	}
+	if err := service.RevokeTrust(ctx, state, relationshipID); err != nil {
 		return nil, translateError(err)
 	}
 	return &emptypb.Empty{}, nil
@@ -131,7 +221,11 @@ func (s *TrustServer) Federate(
 	if err != nil {
 		return nil, status.Error(codes.Unauthenticated, err.Error())
 	}
-	record, err := s.service.Federate(ctx, state, remoteTrustDomain)
+	service, err := s.opened()
+	if err != nil {
+		return nil, err
+	}
+	record, err := service.Federate(ctx, state, remoteTrustDomain)
 	if err != nil {
 		return nil, translateError(err)
 	}

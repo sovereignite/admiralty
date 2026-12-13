@@ -22,7 +22,7 @@ import (
 	libp2pcrypto "github.com/libp2p/go-libp2p/core/crypto"
 
 	"github.com/sovereignite/armory"
-	sovereign"github.com/sovereignite/hull"
+	"github.com/sovereignite/hull"
 )
 
 var testNow = time.Date(2026, 7, 28, 12, 0, 0, 0, time.UTC)

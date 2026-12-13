@@ -9,9 +9,13 @@ store of node identities and their authorization state: it derives a stable peer
 identity from a TPM 2.0 key, issues and verifies identity records and authorization
 grants with domain-separated signatures, runs a CA over the node's trust domain,
 enforces mTLS and role policies, and records relationships and uncertain-revocation
-events to disk with strict directory-permission checks. The `cmd/trust` binary
-exposes the store as a long-lived gRPC service backed by the sibling
-`keymanager` for TPM key/certificate management.
+events to disk with strict directory-permission checks. `cmd/admiralty`
+answers the `sovereignite.v1.Trust` calls on `/run/sovereignite/admiralty.sock`;
+systemd listens on that socket and starts the program on the first call.
+`CreateDeviceCA` gets the machine's IPNS name and peer ID in the request and
+returns the device CA and the machine's own certificate. The program asks the
+`armory` service for keys and certificates over its socket and never opens the
+TPM.
 
 Sibling modules
 [`github.com/sovereignite/armory`](https://github.com/sovereignite/armory),
@@ -36,7 +40,7 @@ creates group-writable temp directories and the security checks reject them.
 - `kubernetes/sovereignite.io/trust/` — kustomize manifests (DaemonSet,
   namespace, service account).
 - `.ko.yaml` — ko build entry (`main: ./cmd/trust`, static, `CGO_ENABLED=0`).
-- `os/systemd/sovereignite-admiralty.service` — systemd unit.
+- `os/systemd/sovereignite-admiralty.{socket,service}` — systemd units.
 
 ## License
 
