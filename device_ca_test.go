@@ -30,6 +30,8 @@ func TestCreateDeviceCACreatesOnceAndReturnsTheSameCertificates(t *testing.T) {
 			return grantFor(intent, "create_device_ca_0001"), nil
 		case OperationIssueMTLSCertificate:
 			return grantFor(intent, "create_device_ca_0002"), nil
+		case OperationInitializeIssuingCA:
+			return grantFor(intent, "create_device_ca_0003"), nil
 		default:
 			return AuthorizationGrant{}, errors.New("unexpected operation")
 		}
@@ -59,11 +61,18 @@ func TestCreateDeviceCACreatesOnceAndReturnsTheSameCertificates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	issuing, err := x509.ParseCertificate(first.GetIssuingCaCertificateDer())
+	if err != nil {
+		t.Fatal(err)
+	}
 	device, err := x509.ParseCertificate(first.GetDeviceCertificateDer())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := device.CheckSignatureFrom(ca); err != nil {
+	if err := issuing.CheckSignatureFrom(ca); err != nil {
+		t.Fatal(err)
+	}
+	if err := device.CheckSignatureFrom(issuing); err != nil {
 		t.Fatal(err)
 	}
 	if device.URIs[0].String() != local.SPIFFEID {
@@ -75,10 +84,11 @@ func TestCreateDeviceCACreatesOnceAndReturnsTheSameCertificates(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(first.GetCaCertificateDer(), second.GetCaCertificateDer()) ||
+		!bytes.Equal(first.GetIssuingCaCertificateDer(), second.GetIssuingCaCertificateDer()) ||
 		!bytes.Equal(first.GetDeviceCertificateDer(), second.GetDeviceCertificateDer()) {
 		t.Fatal("the second call returned other certificates")
 	}
-	if opens != 1 || len(manager.requests) != 2 {
+	if opens != 1 || len(manager.requests) != 3 {
 		t.Fatalf("opened %d times, issued %d certificates", opens, len(manager.requests))
 	}
 

@@ -13,15 +13,23 @@ events. `cmd/admiralty`
 answers the `sovereignite.v1.Trust` calls on `/run/sovereignite/admiralty.sock`;
 systemd listens on that socket and starts the program on the first call.
 `CreateDeviceCA` gets the machine's IPNS name and peer ID in the request and
-returns the device CA and the machine's own certificate. The program asks the
-`armory` service for keys and certificates over its socket and never opens the
-TPM.
+returns three certificates: the device root CA, the issuing CA the root signed,
+and the machine's own, signed by the issuing CA. Whoever checks the machine's
+certificate trusts the root and needs the issuing CA's certificate with it. The
+program asks the `armory` service for keys and certificates over its socket and
+never opens the TPM or HSM.
 
 `SetupPolicy` authorizes `CreateDeviceCA` and nothing else, for a caller on that
-socket; the socket unit admits root alone. The lifetimes of the two certificates
-are not set, so the call returns `ErrCertificateLifetimeUnset`. The program writes
-no files: its record lives as long as the process, and after a start
-`CreateDeviceCA` has new certificates made for the same keys.
+socket; the socket unit admits root alone. The lifetimes of the three
+certificates are separate values, `lifetimes` in `cmd/admiralty/main.go`. None is
+set, so the call returns `ErrCertificateLifetimeUnset` with the names of the
+missing ones, before it asks `armory` for anything.
+
+The program writes no files: its record lives as long as the process. `armory`
+keeps the two CA certificates and returns them after every start; only the
+machine's own certificate is new then, and after it has expired. `armory` signs
+no second certificate for a CA key, so once a CA certificate has expired
+`CreateDeviceCA` returns an error.
 
 Sibling modules
 [`github.com/sovereignite/armory`](https://github.com/sovereignite/armory),

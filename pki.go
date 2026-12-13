@@ -19,14 +19,11 @@ import (
 	"github.com/sovereignite/armory"
 )
 
-const (
-	profileDeviceCA         = "sovereignite-device-ca-v1"
-	profileMTLSLeaf         = "sovereignite-mtls-leaf-v1"
-	profileCrossCertificate = "sovereignite-federation-cross-certificate-v1"
-)
+const profileCrossCertificate = "sovereignite-federation-cross-certificate-v1"
 
-// CertificateKeyManager is the narrow TPM-backed certificate boundary. The
-// Trust service never receives a crypto.Signer or private-key bytes.
+// CertificateKeyManager is the narrow certificate boundary to the keys in the
+// TPM or HSM. The Trust service never receives a crypto.Signer or private-key
+// bytes.
 type CertificateKeyManager interface {
 	Metadata(context.Context, armory.Role) (armory.KeyMetadata, error)
 	IssueCertificate(context.Context, armory.CertificateRequest) ([]byte, error)
@@ -78,38 +75,42 @@ func (f FederationMaterialProviderFunc) Fetch(
 func caPublicKey(
 	ctx context.Context,
 	manager CertificateKeyManager,
+	role armory.Role,
 ) (crypto.PublicKey, error) {
 	if isNil(manager) {
-		return nil, errors.New("TPM-backed certificate key manager is unavailable")
+		return nil, errors.New("certificate key manager is unavailable")
 	}
-	metadata, err := manager.Metadata(ctx, armory.RoleDeviceRootCA)
+	metadata, err := manager.Metadata(ctx, role)
 	if err != nil {
-		return nil, fmt.Errorf("load TPM CA public metadata: %w", err)
+		return nil, fmt.Errorf("load the public key of %q: %w", role, err)
 	}
-	if metadata.Role != armory.RoleDeviceRootCA ||
+	if metadata.Role != role ||
 		metadata.Purpose != armory.PurposeCertificateAuthority ||
 		len(metadata.PublicKeyDER) == 0 {
-		return nil, errors.New("TPM CA public metadata has an invalid role or purpose")
+		return nil, fmt.Errorf("the key of %q has an invalid role or purpose", role)
 	}
 	publicKey, err := x509.ParsePKIXPublicKey(metadata.PublicKeyDER)
 	if err != nil {
-		return nil, fmt.Errorf("parse TPM CA public key: %w", err)
+		return nil, fmt.Errorf("parse the public key of %q: %w", role, err)
 	}
 	return publicKey, nil
 }
 
-func issueLocalCA(
+// issueCA returns a certificate signed by the device root CA: the root's own
+// if root is nil, otherwise that of the issuing CA below it. The key manager
+// signs one certificate per key and returns it on every later request, with the
+// serial and validity of the first. So those two may differ from the requested
+// ones.
+func issueCA(
 	ctx context.Context,
 	manager CertificateKeyManager,
 	identity DeviceIdentity,
+	root *x509.Certificate,
+	publicKey crypto.PublicKey,
 	serial *big.Int,
 	notBefore time.Time,
 	notAfter time.Time,
 ) ([]byte, error) {
-	publicKey, err := caPublicKey(ctx, manager)
-	if err != nil {
-		return nil, err
-	}
 	template := &x509.Certificate{
 		SerialNumber: serial,
 		Subject: pkix.Name{
@@ -126,34 +127,42 @@ func issueLocalCA(
 		MaxPathLen:            1,
 		PublicKey:             publicKey,
 	}
-	encoded, err := manager.IssueCertificate(ctx, armory.CertificateRequest{
+	request := armory.CertificateRequest{
 		Role:             armory.RoleDeviceRootCA,
-		Profile:          profileDeviceCA,
+		Profile:          armory.ProfileDeviceCA,
 		Template:         template,
 		Parent:           template,
 		SubjectPublicKey: publicKey,
-	})
+	}
+	if root != nil {
+		template.Subject.OrganizationalUnit = []string{string(armory.RoleDeviceIssuingCA)}
+		template.MaxPathLen = 0
+		template.MaxPathLenZero = true
+		request.Profile = armory.ProfileSubordinateCA
+		request.Parent = root
+	}
+	encoded, err := manager.IssueCertificate(ctx, request)
 	if err != nil {
-		return nil, fmt.Errorf("TPM-backed local CA issuance: %w", err)
+		return nil, fmt.Errorf("issue the CA certificate: %w", err)
 	}
 	certificate, err := x509.ParseCertificate(encoded)
 	if err != nil {
-		return nil, fmt.Errorf("parse issued local CA: %w", err)
+		return nil, fmt.Errorf("parse the CA certificate: %w", err)
 	}
-	if err := certificate.CheckSignatureFrom(certificate); err != nil {
-		return nil, fmt.Errorf("verify issued local CA self-signature: %w", err)
+	if root == nil {
+		root = certificate
 	}
-	if certificate.SerialNumber.Cmp(serial) != 0 ||
+	if err := certificate.CheckSignatureFrom(root); err != nil {
+		return nil, fmt.Errorf("verify the CA certificate: %w", err)
+	}
+	if !certificate.BasicConstraintsValid ||
 		!certificate.IsCA ||
-		!certificate.BasicConstraintsValid ||
-		certificate.KeyUsage&x509.KeyUsageCertSign == 0 ||
+		certificate.KeyUsage != template.KeyUsage ||
+		certificate.MaxPathLen != template.MaxPathLen ||
+		certificate.MaxPathLenZero != template.MaxPathLenZero ||
 		certificate.Subject.String() != template.Subject.String() ||
 		!samePublicKey(certificate.PublicKey, publicKey) {
-		return nil, errors.New("issued local CA does not match the authorized template")
-	}
-	if certificate.NotBefore.Before(notBefore) ||
-		certificate.NotAfter.After(notAfter) {
-		return nil, errors.New("issued local CA validity exceeds its grant")
+		return nil, errors.New("the CA certificate does not match the request")
 	}
 	return encoded, nil
 }
@@ -189,8 +198,8 @@ func issueMTLSLeaf(
 		URIs:                  []*url.URL{spiffeURI},
 	}
 	encoded, err := manager.IssueCertificate(ctx, armory.CertificateRequest{
-		Role:             armory.RoleDeviceRootCA,
-		Profile:          profileMTLSLeaf,
+		Role:             armory.RoleDeviceIssuingCA,
+		Profile:          armory.ProfileMTLSLeaf,
 		Template:         template,
 		Parent:           parent,
 		SubjectPublicKey: subjectPublicKey,
@@ -303,6 +312,25 @@ func validateIssuedMTLSCertificate(
 	if certificate.NotBefore.Before(notBefore) ||
 		certificate.NotAfter.After(notAfter) {
 		return errors.New("issued mTLS certificate validity exceeds its grant")
+	}
+	return nil
+}
+
+// checkValidNow returns ErrCertificateNotValid outside the certificate's own
+// validity.
+func checkValidNow(encoded []byte, now time.Time) error {
+	certificate, err := x509.ParseCertificate(encoded)
+	if err != nil {
+		return fmt.Errorf("parse the certificate: %w", err)
+	}
+	if now.Before(certificate.NotBefore) || now.After(certificate.NotAfter) {
+		return fmt.Errorf(
+			"%w: %q is valid from %s until %s",
+			ErrCertificateNotValid,
+			certificate.Subject,
+			certificate.NotBefore.UTC().Format(time.RFC3339),
+			certificate.NotAfter.UTC().Format(time.RFC3339),
+		)
 	}
 	return nil
 }

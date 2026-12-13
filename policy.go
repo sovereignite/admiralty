@@ -7,7 +7,9 @@ package admiralty
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -19,6 +21,7 @@ const (
 	OperationAdopt                Operation = "adopt"
 	OperationRevokeRelationship   Operation = "revoke-relationship"
 	OperationInitializeCA         Operation = "initialize-ca"
+	OperationInitializeIssuingCA  Operation = "initialize-issuing-ca"
 	OperationIssueMTLSCertificate Operation = "issue-mtls-certificate"
 	OperationRevokeCertificate    Operation = "revoke-certificate"
 	OperationFederate             Operation = "federate"
@@ -79,6 +82,54 @@ type AuthorizationGrant struct {
 	SourceGeneration     uint64
 	CertificateNotBefore time.Time
 	CertificateNotAfter  time.Time
+}
+
+// CertificateLifetimes are the validity periods of the three certificates of
+// CreateDeviceCA. None has a default.
+type CertificateLifetimes struct {
+	// RootCA is for the device root CA, which signs the CAs below it.
+	RootCA time.Duration
+	// IssuingCA is for the CA below the root that signs the machine's own
+	// certificate.
+	IssuingCA time.Duration
+	// Device is for the machine's own certificate.
+	Device time.Duration
+}
+
+// check names every lifetime that is not set. The key manager keeps the first
+// certificate it signs for a CA, so no request is made before all three are
+// set.
+func (l CertificateLifetimes) check() error {
+	var missing []string
+	for _, lifetime := range []struct {
+		name  string
+		value time.Duration
+	}{
+		{"device root CA", l.RootCA},
+		{"issuing CA", l.IssuingCA},
+		{"device certificate", l.Device},
+	} {
+		if lifetime.value <= 0 {
+			missing = append(missing, lifetime.name)
+		}
+	}
+	if len(missing) != 0 {
+		return fmt.Errorf("%w: %s", ErrCertificateLifetimeUnset, strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+func (l CertificateLifetimes) of(operation Operation) time.Duration {
+	switch operation {
+	case OperationInitializeCA:
+		return l.RootCA
+	case OperationInitializeIssuingCA:
+		return l.IssuingCA
+	case OperationIssueMTLSCertificate:
+		return l.Device
+	default:
+		return 0
+	}
 }
 
 // AuthorizationPolicy supplies first-trust and all subsequent mutation

@@ -47,8 +47,8 @@ func NewTrustServerForSetup(
 	return &TrustServer{open: open}
 }
 
-// CreateDeviceCA returns the device CA and the machine's own certificate, and
-// creates the ones that do not exist.
+// CreateDeviceCA returns the device root CA, the issuing CA below it and the
+// machine's own certificate, and creates the ones that do not exist.
 func (s *TrustServer) CreateDeviceCA(
 	ctx context.Context,
 	req *pb.CreateDeviceCARequest,
@@ -61,7 +61,7 @@ func (s *TrustServer) CreateDeviceCA(
 	if err != nil {
 		return nil, err
 	}
-	ca, device, err := service.CreateDeviceCA(ctx)
+	certificates, err := service.CreateDeviceCA(ctx)
 	if err != nil {
 		return nil, translateError(err)
 	}
@@ -74,9 +74,10 @@ func (s *TrustServer) CreateDeviceCA(
 		adoptionState = pb.AdoptionState_ADOPTION_STATE_ADOPTED
 	}
 	return &pb.CreateDeviceCAResponse{
-		CaCertificateDer:     ca,
-		DeviceCertificateDer: device,
-		AdoptionState:        adoptionState,
+		CaCertificateDer:        certificates.RootCA,
+		DeviceCertificateDer:    certificates.Device,
+		AdoptionState:           adoptionState,
+		IssuingCaCertificateDer: certificates.IssuingCA,
 	}, nil
 }
 
@@ -298,7 +299,8 @@ func translateError(err error) error {
 	case errors.Is(err, ErrReplay):
 		return status.Error(codes.AlreadyExists, err.Error())
 	case errors.Is(err, ErrStaleGeneration),
-		errors.Is(err, ErrCertificateLifetimeUnset):
+		errors.Is(err, ErrCertificateLifetimeUnset),
+		errors.Is(err, ErrCertificateNotValid):
 		return status.Error(codes.FailedPrecondition, err.Error())
 	case errors.Is(err, ErrPublicationUnavailable),
 		errors.Is(err, ErrPublicationSchemaUnavailable):

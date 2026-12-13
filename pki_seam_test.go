@@ -8,10 +8,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
-	"crypto/rand"
 	"crypto/x509"
 	"errors"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -121,6 +121,8 @@ func TestCertificateIssuanceGoesThroughTPMBoundary(t *testing.T) {
 		switch intent.Operation {
 		case OperationInitializeCA:
 			return grantFor(intent, "tpm_boundary_ca_grant01"), nil
+		case OperationInitializeIssuingCA:
+			return grantFor(intent, "tpm_boundary_issuing01"), nil
 		case OperationIssueMTLSCertificate:
 			return grantFor(intent, "tpm_boundary_leaf01"), nil
 		default:
@@ -142,6 +144,17 @@ func TestCertificateIssuanceGoesThroughTPMBoundary(t *testing.T) {
 	if ca.Subject.CommonName != local.TrustDomain {
 		t.Fatalf("CA CN = %q, want trust domain %q", ca.Subject.CommonName, local.TrustDomain)
 	}
+	issuingDER, err := service.InitializeIssuingCA(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuing, err := x509.ParseCertificate(issuingDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := issuing.CheckSignatureFrom(ca); err != nil {
+		t.Fatalf("issuing CA not signed by the root: %v", err)
+	}
 	leafDER, err := service.IssueLocalMTLSCertificate(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -150,8 +163,8 @@ func TestCertificateIssuanceGoesThroughTPMBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := leaf.CheckSignatureFrom(ca); err != nil {
-		t.Fatalf("leaf not signed by CA: %v", err)
+	if err := leaf.CheckSignatureFrom(issuing); err != nil {
+		t.Fatalf("leaf not signed by the issuing CA: %v", err)
 	}
 	if leaf.IsCA {
 		t.Fatal("leaf certificate is marked CA")
@@ -161,14 +174,16 @@ func TestCertificateIssuanceGoesThroughTPMBoundary(t *testing.T) {
 	}
 	manager.mu.Lock()
 	defer manager.mu.Unlock()
-	if len(manager.requests) != 2 {
-		t.Fatalf("key manager requests = %d, want 2", len(manager.requests))
+	var signers []armory.Role
+	for _, request := range manager.requests {
+		signers = append(signers, request.Role)
 	}
-	if manager.requests[0].Role != armory.RoleDeviceRootCA {
-		t.Fatalf("CA request role = %q, want RoleDeviceRootCA", manager.requests[0].Role)
-	}
-	if manager.requests[1].Role != armory.RoleDeviceRootCA {
-		t.Fatalf("leaf request role = %q, want RoleDeviceRootCA", manager.requests[1].Role)
+	if !slices.Equal(signers, []armory.Role{
+		armory.RoleDeviceRootCA,
+		armory.RoleDeviceRootCA,
+		armory.RoleDeviceIssuingCA,
+	}) {
+		t.Fatalf("the certificates were signed by %q", signers)
 	}
 }
 
@@ -483,6 +498,8 @@ func TestCertificateRevocationIsAtomicBeforePublication(t *testing.T) {
 			return grant, nil
 		case OperationInitializeCA:
 			return grantFor(intent, "revoke_atomic_ca01"), nil
+		case OperationInitializeIssuingCA:
+			return grantFor(intent, "revoke_atomic_issuing01"), nil
 		case OperationIssueMTLSCertificate:
 			return grantFor(intent, "revoke_atomic_leaf1"), nil
 		case OperationRevokeCertificate:
@@ -498,6 +515,9 @@ func TestCertificateRevocationIsAtomicBeforePublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := service.InitializeLocalCA(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.InitializeIssuingCA(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	leafDER, err := service.IssueLocalMTLSCertificate(context.Background())
@@ -1222,15 +1242,8 @@ func newSoftwareKeyManagerWithPurpose(
 	purpose armory.KeyPurpose,
 ) *softwareKeyManager {
 	t.Helper()
-	caPublic, caPrivate, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return &softwareKeyManager{
-		caPublic:      caPublic,
-		caPrivate:     caPrivate,
-		devicePublic:  devicePrivate.Public().(ed25519.PublicKey),
-		customRole:    role,
-		customPurpose: purpose,
-	}
+	manager := newSoftwareKeyManager(t, devicePrivate)
+	manager.customRole = role
+	manager.customPurpose = purpose
+	return manager
 }

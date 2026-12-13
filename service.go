@@ -5,7 +5,6 @@
 package admiralty
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -45,16 +44,23 @@ func (systemClock) Now() time.Time {
 // ServiceConfig contains only internal dependencies and fixed limits. It does
 // not define a listener or extend the sovereignite.v1 API.
 type ServiceConfig struct {
-	Identity                   DeviceIdentity
-	Store                      Store
-	KeyManager                 CertificateKeyManager
-	Policy                     AuthorizationPolicy
-	FederationMaterial         FederationMaterialProvider
-	PublicSnapshotBuilder      PublicSnapshotBuilder
-	Publisher                  Publisher
-	Clock                      Clock
-	MaximumGrantLifetime       time.Duration
-	MaximumCertificateLifetime time.Duration
+	Identity              DeviceIdentity
+	Store                 Store
+	KeyManager            CertificateKeyManager
+	Policy                AuthorizationPolicy
+	FederationMaterial    FederationMaterialProvider
+	PublicSnapshotBuilder PublicSnapshotBuilder
+	Publisher             Publisher
+	Clock                 Clock
+	MaximumGrantLifetime  time.Duration
+	// MaximumCertificateLifetimes limits what the policy may grant for the
+	// certificates of CreateDeviceCA. Until all three are set, that call returns
+	// ErrCertificateLifetimeUnset.
+	MaximumCertificateLifetimes CertificateLifetimes
+	// MaximumCrossCertificateLifetime limits what the policy may grant for a
+	// federation cross-certificate. Until it is set, Federate returns
+	// ErrCertificateLifetimeUnset.
+	MaximumCrossCertificateLifetime time.Duration
 }
 
 // Service owns the durable Trust domain core.
@@ -91,9 +97,6 @@ func NewService(config ServiceConfig) (*Service, error) {
 	}
 	if config.MaximumGrantLifetime <= 0 {
 		return nil, errors.New("maximum authorization grant lifetime is required")
-	}
-	if config.MaximumCertificateLifetime <= 0 {
-		return nil, errors.New("maximum certificate lifetime is required")
 	}
 	return &Service{config: config}, nil
 }
@@ -345,11 +348,24 @@ func (s *Service) RevokeTrust(
 	return s.commitCandidate(current.Revision, next)
 }
 
-// InitializeLocalCA creates the device-local CA only through the TPM-backed
-// Key Manager boundary. It remains disabled unless the injected policy
-// authorizes it. An expired CA certificate is replaced by a new one for the
-// same key.
+// InitializeLocalCA gets the certificate of the device root CA from the key
+// manager. It remains disabled unless the injected policy authorizes it.
 func (s *Service) InitializeLocalCA(ctx context.Context) ([]byte, error) {
+	return s.initializeCA(ctx, OperationInitializeCA, armory.RoleDeviceRootCA)
+}
+
+// InitializeIssuingCA gets the certificate of the CA below the device root CA
+// from the key manager. It remains disabled unless the injected policy
+// authorizes it.
+func (s *Service) InitializeIssuingCA(ctx context.Context) ([]byte, error) {
+	return s.initializeCA(ctx, OperationInitializeIssuingCA, armory.RoleDeviceIssuingCA)
+}
+
+func (s *Service) initializeCA(
+	ctx context.Context,
+	operation Operation,
+	role armory.Role,
+) ([]byte, error) {
 	s.issueMu.Lock()
 	defer s.issueMu.Unlock()
 	current, now, err := s.currentState(ctx)
@@ -359,32 +375,41 @@ func (s *Service) InitializeLocalCA(ctx context.Context) ([]byte, error) {
 	if len(current.PendingCertificates) != 0 {
 		return nil, errors.New("uncertain certificate issuance requires recovery")
 	}
-	if certificateCurrent(current.ActiveCACertificate, now) {
-		return nil, errors.New("device-local CA is already initialized")
+	var root *x509.Certificate
+	held := current.ActiveCACertificate
+	if operation == OperationInitializeIssuingCA {
+		root, err = x509.ParseCertificate(current.ActiveCACertificate)
+		if err != nil {
+			return nil, fmt.Errorf("device root CA is not initialized: %w", err)
+		}
+		held = current.IssuingCACertificate
+	}
+	if len(held) != 0 {
+		return nil, fmt.Errorf("%q is already initialized", role)
 	}
 	grant, err := s.callPolicy(ctx, AuthorizationIntent{
-		Operation:       OperationInitializeCA,
+		Operation:       operation,
 		LocalIdentity:   s.config.Identity,
 		CurrentRevision: current.Revision,
 	}, current, now)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.validateCertificateGrant(grant, now); err != nil {
+	if err := s.validateCertificateGrant(grant, operation, now); err != nil {
 		return nil, err
 	}
-	publicKey, err := caPublicKey(ctx, s.config.KeyManager)
+	publicKey, err := caPublicKey(ctx, s.config.KeyManager, role)
 	if err != nil {
 		return nil, err
 	}
 	publicKeyDER, err := x509.MarshalPKIXPublicKey(publicKey)
 	if err != nil {
-		return nil, fmt.Errorf("marshal TPM CA public key: %w", err)
+		return nil, fmt.Errorf("marshal the public key of %q: %w", role, err)
 	}
 	pending, err := s.reserveCertificate(
 		current,
 		grant,
-		OperationInitializeCA,
+		operation,
 		"",
 		"",
 		s.config.Identity.SPIFFEID,
@@ -395,14 +420,19 @@ func (s *Service) InitializeLocalCA(ctx context.Context) ([]byte, error) {
 		return nil, err
 	}
 	serial, _ := new(big.Int).SetString(pending.Serial, 10)
-	encoded, err := issueLocalCA(
+	encoded, err := issueCA(
 		ctx,
 		s.config.KeyManager,
 		s.config.Identity,
+		root,
+		publicKey,
 		serial,
 		pending.NotBefore,
 		pending.NotAfter,
 	)
+	if err == nil {
+		err = checkValidNow(encoded, s.config.Clock.Now())
+	}
 	if err != nil {
 		return nil, s.burnPending(context.WithoutCancel(ctx), pending.ID, err)
 	}
@@ -412,14 +442,21 @@ func (s *Service) InitializeLocalCA(ctx context.Context) ([]byte, error) {
 		bookkeepingCtx,
 		pending.ID,
 		func(next *Snapshot, _ PendingCertificate, completedAt time.Time) error {
-			if !bytes.Equal(next.ActiveCACertificate, current.ActiveCACertificate) {
-				return errors.New("device-local CA was initialized concurrently")
+			if operation == OperationInitializeIssuingCA {
+				if len(next.IssuingCACertificate) != 0 {
+					return fmt.Errorf("%q was initialized concurrently", role)
+				}
+				next.IssuingCACertificate = slices.Clone(encoded)
+				return nil
+			}
+			if len(next.ActiveCACertificate) != 0 {
+				return fmt.Errorf("%q was initialized concurrently", role)
 			}
 			next.ActiveCACertificate = slices.Clone(encoded)
 			next.ActiveCAID = certificateID(encoded)
 			next.Bundles[s.config.Identity.TrustDomain] = TrustBundleRecord{
 				TrustDomain:    s.config.Identity.TrustDomain,
-				Generation:     next.Bundles[s.config.Identity.TrustDomain].Generation + 1,
+				Generation:     1,
 				CACertificates: [][]byte{slices.Clone(encoded)},
 				UpdatedAt:      completedAt,
 			}
@@ -445,8 +482,8 @@ func (s *Service) IssueLocalMTLSCertificate(ctx context.Context) ([]byte, error)
 	if len(current.PendingCertificates) != 0 {
 		return nil, errors.New("uncertain certificate issuance requires recovery")
 	}
-	if len(current.ActiveCACertificate) == 0 {
-		return nil, errors.New("device-local CA is not initialized")
+	if len(current.IssuingCACertificate) == 0 {
+		return nil, errors.New("issuing CA is not initialized")
 	}
 	if isNil(s.config.KeyManager) {
 		return nil, errors.New("TPM-backed certificate key manager is unavailable")
@@ -459,7 +496,7 @@ func (s *Service) IssueLocalMTLSCertificate(ctx context.Context) ([]byte, error)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.validateCertificateGrant(grant, now); err != nil {
+	if err := s.validateCertificateGrant(grant, OperationIssueMTLSCertificate, now); err != nil {
 		return nil, err
 	}
 	metadata, err := s.config.KeyManager.Metadata(
@@ -477,9 +514,9 @@ func (s *Service) IssueLocalMTLSCertificate(ctx context.Context) ([]byte, error)
 	if err != nil {
 		return nil, fmt.Errorf("parse local device public key: %w", err)
 	}
-	parent, err := x509.ParseCertificate(current.ActiveCACertificate)
+	parent, err := x509.ParseCertificate(current.IssuingCACertificate)
 	if err != nil {
-		return nil, fmt.Errorf("parse active CA: %w", err)
+		return nil, fmt.Errorf("parse issuing CA: %w", err)
 	}
 	subjectPublicKeyDER, err := x509.MarshalPKIXPublicKey(publicKey)
 	if err != nil {
@@ -543,19 +580,30 @@ func (s *Service) IssueLocalMTLSCertificate(ctx context.Context) ([]byte, error)
 	return slices.Clone(encoded), nil
 }
 
-// CreateDeviceCA returns the valid device CA and the machine's own valid mTLS
-// certificate, and creates the ones that do not exist or have expired.
-func (s *Service) CreateDeviceCA(ctx context.Context) ([]byte, []byte, error) {
+// DeviceCertificates are the DER certificates CreateDeviceCA returns.
+type DeviceCertificates struct {
+	RootCA    []byte
+	IssuingCA []byte
+	Device    []byte
+}
+
+// CreateDeviceCA returns the device root CA, the issuing CA below it and the
+// machine's own valid mTLS certificate. It asks the key manager for the ones
+// this service does not hold, and for a new one of the machine's own when that
+// has expired. An expired CA certificate is an error: the key manager signs no
+// other one for the same key.
+func (s *Service) CreateDeviceCA(ctx context.Context) (DeviceCertificates, error) {
 	current, now, err := s.currentState(ctx)
 	if err != nil {
-		return nil, nil, err
+		return DeviceCertificates{}, err
 	}
-	ca := current.ActiveCACertificate
-	if !certificateCurrent(ca, now) {
-		ca, err = s.InitializeLocalCA(ctx)
-		if err != nil {
-			return nil, nil, fmt.Errorf("create device CA: %w", err)
-		}
+	root, err := s.caCertificate(ctx, current.ActiveCACertificate, s.InitializeLocalCA)
+	if err != nil {
+		return DeviceCertificates{}, fmt.Errorf("device root CA: %w", err)
+	}
+	issuing, err := s.caCertificate(ctx, current.IssuingCACertificate, s.InitializeIssuingCA)
+	if err != nil {
+		return DeviceCertificates{}, fmt.Errorf("issuing CA: %w", err)
 	}
 	var device CertificateRecord
 	for _, record := range current.Certificates {
@@ -567,14 +615,29 @@ func (s *Service) CreateDeviceCA(ctx context.Context) ([]byte, []byte, error) {
 			device = record
 		}
 	}
-	if len(device.DER) != 0 {
-		return ca, device.DER, nil
+	if len(device.DER) == 0 {
+		device.DER, err = s.IssueLocalMTLSCertificate(ctx)
+		if err != nil {
+			return DeviceCertificates{}, fmt.Errorf("device certificate: %w", err)
+		}
 	}
-	issued, err := s.IssueLocalMTLSCertificate(ctx)
-	if err != nil {
-		return nil, nil, fmt.Errorf("issue device certificate: %w", err)
+	return DeviceCertificates{RootCA: root, IssuingCA: issuing, Device: device.DER}, nil
+}
+
+// caCertificate returns the CA certificate this service holds, or what
+// initialize returns if it holds none.
+func (s *Service) caCertificate(
+	ctx context.Context,
+	held []byte,
+	initialize func(context.Context) ([]byte, error),
+) ([]byte, error) {
+	if len(held) == 0 {
+		return initialize(ctx)
 	}
-	return ca, issued, nil
+	if err := checkValidNow(held, s.config.Clock.Now()); err != nil {
+		return nil, err
+	}
+	return held, nil
 }
 
 // Federate creates exactly one directed local-to-remote hub/spoke edge and a
@@ -641,7 +704,7 @@ func (s *Service) Federate(
 			"federation policy did not authorize explicit hub-and-spoke roles",
 		)
 	}
-	if err := s.validateCertificateGrant(grant, now); err != nil {
+	if err := s.validateCertificateGrant(grant, OperationFederate, now); err != nil {
 		return FederationRecord{}, err
 	}
 	if isNil(s.config.FederationMaterial) {
@@ -971,19 +1034,36 @@ func (s *Service) callPolicy(
 
 func (s *Service) validateCertificateGrant(
 	grant AuthorizationGrant,
+	operation Operation,
 	now time.Time,
 ) error {
+	maximum, err := s.maximumCertificateLifetime(operation)
+	if err != nil {
+		return err
+	}
 	if grant.CertificateNotBefore.IsZero() ||
 		grant.CertificateNotAfter.IsZero() ||
 		!grant.CertificateNotAfter.After(grant.CertificateNotBefore) ||
 		!grant.CertificateNotAfter.After(now) {
 		return errors.New("certificate grant validity is invalid")
 	}
-	if grant.CertificateNotAfter.Sub(grant.CertificateNotBefore) >
-		s.config.MaximumCertificateLifetime {
+	if grant.CertificateNotAfter.Sub(grant.CertificateNotBefore) > maximum {
 		return errors.New("certificate grant exceeds the configured lifetime")
 	}
 	return nil
+}
+
+func (s *Service) maximumCertificateLifetime(operation Operation) (time.Duration, error) {
+	if operation == OperationFederate {
+		if s.config.MaximumCrossCertificateLifetime <= 0 {
+			return 0, fmt.Errorf("%w: cross-certificate", ErrCertificateLifetimeUnset)
+		}
+		return s.config.MaximumCrossCertificateLifetime, nil
+	}
+	if err := s.config.MaximumCertificateLifetimes.check(); err != nil {
+		return 0, err
+	}
+	return s.config.MaximumCertificateLifetimes.of(operation), nil
 }
 
 func (s *Service) reserveCertificate(
@@ -1409,14 +1489,6 @@ func randomFirstSerial() uint64 {
 	var random [8]byte
 	_, _ = rand.Read(random[:]) // never returns an error
 	return binary.BigEndian.Uint64(random[:])>>1 + 1
-}
-
-// certificateCurrent reports whether encoded is a certificate valid at now.
-func certificateCurrent(encoded []byte, now time.Time) bool {
-	certificate, err := x509.ParseCertificate(encoded)
-	return err == nil &&
-		!now.Before(certificate.NotBefore) &&
-		!now.After(certificate.NotAfter)
 }
 
 func isNil(value any) bool {

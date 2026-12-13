@@ -18,6 +18,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sovereignite/armory"
 )
 
 func TestAdoptionRequiresMTLSAndInjectedAuthorization(t *testing.T) {
@@ -271,6 +273,8 @@ func TestLocalCAAndMTLSIssuanceUseOnlyKeyManagerBoundary(t *testing.T) {
 		switch intent.Operation {
 		case OperationInitializeCA:
 			return grantFor(intent, "initialize_ca_grant_01"), nil
+		case OperationInitializeIssuingCA:
+			return grantFor(intent, "issuing_ca_grant_0001"), nil
 		case OperationIssueMTLSCertificate:
 			return grantFor(intent, "issue_mtls_grant_0001"), nil
 		default:
@@ -295,6 +299,17 @@ func TestLocalCAAndMTLSIssuanceUseOnlyKeyManagerBoundary(t *testing.T) {
 	if !ca.IsCA || ca.Subject.CommonName != local.TrustDomain {
 		t.Fatalf("local CA = %#v", ca)
 	}
+	issuingDER, err := service.InitializeIssuingCA(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuing, err := x509.ParseCertificate(issuingDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := issuing.CheckSignatureFrom(ca); err != nil {
+		t.Fatal(err)
+	}
 	leafDER, err := service.IssueLocalMTLSCertificate(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -303,7 +318,7 @@ func TestLocalCAAndMTLSIssuanceUseOnlyKeyManagerBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := leaf.CheckSignatureFrom(ca); err != nil {
+	if err := leaf.CheckSignatureFrom(issuing); err != nil {
 		t.Fatal(err)
 	}
 	if len(leaf.URIs) != 1 || leaf.URIs[0].String() != local.SPIFFEID {
@@ -311,9 +326,10 @@ func TestLocalCAAndMTLSIssuanceUseOnlyKeyManagerBoundary(t *testing.T) {
 	}
 	manager.mu.Lock()
 	defer manager.mu.Unlock()
-	if len(manager.requests) != 2 ||
-		manager.requests[0].Profile != profileDeviceCA ||
-		manager.requests[1].Profile != profileMTLSLeaf {
+	if len(manager.requests) != 3 ||
+		manager.requests[0].Profile != armory.ProfileDeviceCA ||
+		manager.requests[1].Profile != armory.ProfileSubordinateCA ||
+		manager.requests[2].Profile != armory.ProfileMTLSLeaf {
 		t.Fatalf("key-manager requests = %#v", manager.requests)
 	}
 }
@@ -1307,12 +1323,11 @@ func TestOpenRejectsMismatchedIdentity(t *testing.T) {
 	store.snapshot.Revision = 1
 	var service *Service
 	config := ServiceConfig{
-		Identity:                   local,
-		Store:                      store,
-		Policy:                     AuthorizationPolicyFunc(nil),
-		Clock:                      fixedClock{now: testNow},
-		MaximumGrantLifetime:       time.Hour,
-		MaximumCertificateLifetime: 24 * time.Hour,
+		Identity:             local,
+		Store:                store,
+		Policy:               AuthorizationPolicyFunc(nil),
+		Clock:                fixedClock{now: testNow},
+		MaximumGrantLifetime: time.Hour,
 	}
 	var err error
 	service, err = NewService(config)

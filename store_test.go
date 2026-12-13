@@ -219,14 +219,13 @@ func TestFileStoreRejectsRestoredPreRevocationStateAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	restarted, err := NewService(ServiceConfig{
-		Identity:                   local,
-		Store:                      restartedStore,
-		Policy:                     policy,
-		PublicSnapshotBuilder:      &testBuilder{},
-		Publisher:                  &testPublisher{rootCID: local.CanonicalIPNS},
-		Clock:                      fixedClock{now: testNow},
-		MaximumGrantLifetime:       time.Hour,
-		MaximumCertificateLifetime: 24 * time.Hour,
+		Identity:              local,
+		Store:                 restartedStore,
+		Policy:                policy,
+		PublicSnapshotBuilder: &testBuilder{},
+		Publisher:             &testPublisher{rootCID: local.CanonicalIPNS},
+		Clock:                 fixedClock{now: testNow},
+		MaximumGrantLifetime:  time.Hour,
 	})
 	if err != nil {
 		t.Fatal(err)

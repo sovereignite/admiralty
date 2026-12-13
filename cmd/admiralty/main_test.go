@@ -12,8 +12,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sovereignite/admiralty"
+	"github.com/sovereignite/armory"
 	"github.com/sovereignite/galley"
 	"github.com/sovereignite/signal/socket"
 	pb "github.com/sovereignite/signal/v1"
@@ -34,10 +36,24 @@ func TestRunRejectsArguments(t *testing.T) {
 	}
 }
 
-func createDeviceCA(ctx context.Context) error {
+// untouchedKeys fails the test on any request to armory.
+type untouchedKeys struct{ t *testing.T }
+
+func (k untouchedKeys) Metadata(context.Context, armory.Role) (armory.KeyMetadata, error) {
+	k.t.Error("armory was asked for a public key")
+	return armory.KeyMetadata{}, errors.New("unexpected")
+}
+
+func (k untouchedKeys) IssueCertificate(context.Context, armory.CertificateRequest) ([]byte, error) {
+	k.t.Error("armory was asked for a certificate")
+	return nil, errors.New("unexpected")
+}
+
+func createDeviceCA(ctx context.Context, t *testing.T, lifetimes admiralty.CertificateLifetimes) error {
+	t.Helper()
 	server := admiralty.NewTrustServerForSetup(
 		func(ctx context.Context, identity admiralty.DeviceIdentity) (*admiralty.Service, error) {
-			return openService(ctx, identity, nil)
+			return openService(ctx, identity, untouchedKeys{t}, lifetimes)
 		},
 	)
 	_, err := server.CreateDeviceCA(ctx, &pb.CreateDeviceCARequest{
@@ -47,17 +63,27 @@ func createDeviceCA(ctx context.Context) error {
 	return err
 }
 
-func TestCreateDeviceCAReturnsTheMissingLifetime(t *testing.T) {
+func TestCreateDeviceCANamesTheMissingLifetime(t *testing.T) {
 	ctx := peer.NewContext(t.Context(), &peer.Peer{Addr: &net.UnixAddr{Net: "unix"}})
-	err := createDeviceCA(ctx)
-	if status.Code(err) != codes.FailedPrecondition ||
-		!strings.Contains(err.Error(), admiralty.ErrCertificateLifetimeUnset.Error()) {
-		t.Fatalf("CreateDeviceCA() = %v", err)
+	for _, test := range []struct {
+		lifetimes admiralty.CertificateLifetimes
+		missing   string
+	}{
+		{lifetimes, "device root CA, issuing CA, device certificate"},
+		{admiralty.CertificateLifetimes{IssuingCA: time.Hour, Device: time.Hour}, "device root CA"},
+		{admiralty.CertificateLifetimes{RootCA: time.Hour, Device: time.Hour}, "issuing CA"},
+		{admiralty.CertificateLifetimes{RootCA: time.Hour, IssuingCA: time.Hour}, "device certificate"},
+	} {
+		err := createDeviceCA(ctx, t, test.lifetimes)
+		if status.Code(err) != codes.FailedPrecondition ||
+			!strings.HasSuffix(err.Error(), admiralty.ErrCertificateLifetimeUnset.Error()+": "+test.missing) {
+			t.Errorf("CreateDeviceCA() without the lifetime of %s = %v", test.missing, err)
+		}
 	}
 }
 
 func TestCreateDeviceCADeniesACallerOffTheSocket(t *testing.T) {
-	if err := createDeviceCA(t.Context()); status.Code(err) != codes.PermissionDenied {
+	if err := createDeviceCA(t.Context(), t, lifetimes); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("CreateDeviceCA() = %v, want PermissionDenied", err)
 	}
 }

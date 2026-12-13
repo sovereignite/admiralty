@@ -27,6 +27,13 @@ import (
 
 var testNow = time.Date(2026, 7, 28, 12, 0, 0, 0, time.UTC)
 
+// testLifetimes differ, so that a mix-up of two of them fails a test.
+var testLifetimes = CertificateLifetimes{
+	RootCA:    72 * time.Hour,
+	IssuingCA: 48 * time.Hour,
+	Device:    24 * time.Hour,
+}
+
 type fixedClock struct {
 	now time.Time
 }
@@ -219,10 +226,14 @@ func (p *testPublisher) Publish(
 	}, nil
 }
 
+// softwareKeyManager answers like armory, with keys in memory: it applies
+// armory's certificate policy, and keeps what the device root CA signed and
+// returns it from then on. Unlike armory it also signs the federation
+// cross-certificate, for the tests of Federate.
 type softwareKeyManager struct {
-	caPublic      ed25519.PublicKey
-	caPrivate     ed25519.PrivateKey
-	devicePublic  ed25519.PublicKey
+	keys          map[armory.Role]crypto.Signer
+	kept          map[armory.Role][]byte
+	clock         Clock
 	requests      []armory.CertificateRequest
 	issueErr      error
 	customRole    armory.Role
@@ -235,39 +246,43 @@ func newSoftwareKeyManager(
 	devicePrivate ed25519.PrivateKey,
 ) *softwareKeyManager {
 	t.Helper()
-	caPublic, caPrivate, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
+	manager := &softwareKeyManager{
+		keys: map[armory.Role]crypto.Signer{
+			armory.RoleDeviceIPNSIdentity: devicePrivate,
+		},
+		kept:  make(map[armory.Role][]byte),
+		clock: fixedClock{now: testNow},
 	}
-	return &softwareKeyManager{
-		caPublic:     caPublic,
-		caPrivate:    caPrivate,
-		devicePublic: devicePrivate.Public().(ed25519.PublicKey),
+	for _, role := range []armory.Role{
+		armory.RoleDeviceRootCA,
+		armory.RoleDeviceIssuingCA,
+		armory.RoleIstioCA,
+	} {
+		_, private, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		manager.keys[role] = private
 	}
+	return manager
 }
 
 func (m *softwareKeyManager) Metadata(
 	_ context.Context,
 	role armory.Role,
 ) (armory.KeyMetadata, error) {
-	var (
-		public  crypto.PublicKey
-		purpose armory.KeyPurpose
-	)
-	switch {
-	case role == armory.RoleDeviceRootCA && m.customRole == role:
-		public = m.caPublic
-		purpose = m.customPurpose
-	case role == armory.RoleDeviceRootCA:
-		public = m.caPublic
-		purpose = armory.PurposeCertificateAuthority
-	case role == armory.RoleDeviceIPNSIdentity:
-		public = m.devicePublic
-		purpose = armory.PurposeDeviceIPNSIdentity
-	default:
+	private, exists := m.keys[role]
+	if !exists {
 		return armory.KeyMetadata{}, errors.New("unknown role")
 	}
-	der, err := x509.MarshalPKIXPublicKey(public)
+	purpose := armory.PurposeCertificateAuthority
+	if role == armory.RoleDeviceIPNSIdentity {
+		purpose = armory.PurposeDeviceIPNSIdentity
+	}
+	if role == m.customRole {
+		purpose = m.customPurpose
+	}
+	der, err := x509.MarshalPKIXPublicKey(private.Public())
 	if err != nil {
 		return armory.KeyMetadata{}, err
 	}
@@ -278,24 +293,57 @@ func (m *softwareKeyManager) Metadata(
 	}, nil
 }
 
+func (m *softwareKeyManager) certificate(_ context.Context, role armory.Role) ([]byte, error) {
+	if len(m.kept[role]) == 0 {
+		return nil, armory.ErrNoCertificate
+	}
+	return m.kept[role], nil
+}
+
 func (m *softwareKeyManager) IssueCertificate(
-	_ context.Context,
+	ctx context.Context,
 	request armory.CertificateRequest,
 ) ([]byte, error) {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.requests = append(m.requests, request)
-	issueErr := m.issueErr
-	m.mu.Unlock()
-	if issueErr != nil {
-		return nil, issueErr
+	if m.issueErr != nil {
+		return nil, m.issueErr
 	}
-	return x509.CreateCertificate(
+	if request.Profile != profileCrossCertificate {
+		policy := armory.DeviceCertificatePolicy(m.Metadata, m.certificate)
+		if err := policy.AuthorizeCertificate(ctx, request); err != nil {
+			return nil, err
+		}
+	}
+	var subject armory.Role
+	switch request.Profile {
+	case armory.ProfileDeviceCA:
+		subject = armory.RoleDeviceRootCA
+	case armory.ProfileSubordinateCA:
+		subject = armory.RoleDeviceIssuingCA
+	}
+	if kept := m.kept[subject]; len(kept) != 0 {
+		certificate, err := x509.ParseCertificate(kept)
+		if err != nil {
+			return nil, err
+		}
+		if m.clock.Now().After(certificate.NotAfter) {
+			return nil, armory.ErrCertificateExpired
+		}
+		return kept, nil
+	}
+	encoded, err := x509.CreateCertificate(
 		rand.Reader,
 		request.Template,
 		request.Parent,
 		request.SubjectPublicKey,
-		m.caPrivate,
+		m.keys[request.Role],
 	)
+	if err == nil && subject != "" {
+		m.kept[subject] = encoded
+	}
+	return encoded, err
 }
 
 func newTestService(
@@ -330,16 +378,17 @@ func newTestServiceOnStore(
 	builder := &testBuilder{}
 	publisher := &testPublisher{rootCID: identity.CanonicalIPNS}
 	service, err := NewService(ServiceConfig{
-		Identity:                   identity,
-		Store:                      store,
-		KeyManager:                 manager,
-		Policy:                     policy,
-		FederationMaterial:         material,
-		PublicSnapshotBuilder:      builder,
-		Publisher:                  publisher,
-		Clock:                      fixedClock{now: testNow},
-		MaximumGrantLifetime:       time.Hour,
-		MaximumCertificateLifetime: 24 * time.Hour,
+		Identity:                        identity,
+		Store:                           store,
+		KeyManager:                      manager,
+		Policy:                          policy,
+		FederationMaterial:              material,
+		PublicSnapshotBuilder:           builder,
+		Publisher:                       publisher,
+		Clock:                           fixedClock{now: testNow},
+		MaximumGrantLifetime:            time.Hour,
+		MaximumCertificateLifetimes:     testLifetimes,
+		MaximumCrossCertificateLifetime: 24 * time.Hour,
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -45,28 +45,34 @@ func run(arguments []string) error {
 	return socket.Serve(ctx, func(server *grpc.Server) {
 		pb.RegisterTrustServer(server, admiralty.NewTrustServerForSetup(
 			func(ctx context.Context, identity admiralty.DeviceIdentity) (*admiralty.Service, error) {
-				return openService(ctx, identity, armory.NewClient(keys))
+				return openService(ctx, identity, armory.NewClient(keys), lifetimes)
 			},
 		))
 	})
 }
 
+// lifetimes are those of the device root CA, the issuing CA and the machine's
+// own certificate. None is decided. Until all three are set, CreateDeviceCA
+// returns an error that names the missing ones and asks armory for nothing:
+// armory keeps the first certificate it signs for a CA.
+var lifetimes admiralty.CertificateLifetimes
+
 // openService keeps the trust state in memory. The policy authorizes the calls
-// of the setup process only. The lifetimes of the two certificates, the public
-// snapshot builder and the publisher are unset: every operation that needs one
-// returns its error.
+// of the setup process only. The public snapshot builder and the publisher are
+// unset: every operation that needs one returns its error.
 func openService(
 	ctx context.Context,
 	identity admiralty.DeviceIdentity,
 	keys admiralty.CertificateKeyManager,
+	lifetimes admiralty.CertificateLifetimes,
 ) (*admiralty.Service, error) {
 	service, err := admiralty.NewService(admiralty.ServiceConfig{
-		Identity:                   identity,
-		Store:                      admiralty.NewMemoryStore(),
-		KeyManager:                 keys,
-		Policy:                     admiralty.SetupPolicy{},
-		MaximumGrantLifetime:       10 * time.Minute,
-		MaximumCertificateLifetime: 24 * time.Hour,
+		Identity:                    identity,
+		Store:                       admiralty.NewMemoryStore(),
+		KeyManager:                  keys,
+		Policy:                      admiralty.SetupPolicy{Lifetimes: lifetimes},
+		MaximumGrantLifetime:        10 * time.Minute,
+		MaximumCertificateLifetimes: lifetimes,
 	})
 	if err != nil {
 		return nil, err
