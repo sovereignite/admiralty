@@ -163,30 +163,26 @@ func TestCreateDeviceCAAsksForNothingWithoutAllThreeLimits(t *testing.T) {
 	}
 }
 
-// setupService is the service as cmd/admiralty configures it, without a public
-// snapshot builder or a publisher, and with lifetimes.
-func setupService(manager CertificateKeyManager) func(context.Context, DeviceIdentity) (*Service, error) {
-	return func(ctx context.Context, identity DeviceIdentity) (*Service, error) {
-		service, err := NewService(ServiceConfig{
-			Identity:                    identity,
-			Store:                       NewMemoryStore(),
-			KeyManager:                  manager,
-			Policy:                      testSetupPolicy,
-			MaximumGrantLifetime:        10 * time.Minute,
-			MaximumCertificateLifetimes: testLifetimes,
-		})
-		if err != nil {
-			return nil, err
-		}
-		return service, service.Open(ctx)
+// setupConfig is the configuration of cmd/admiralty, with the lifetimes of the
+// tests and without a file.
+func setupConfig(manager CertificateKeyManager) ServiceConfig {
+	return ServiceConfig{
+		Store:                       NewMemoryStore(),
+		KeyManager:                  manager,
+		Policy:                      testSetupPolicy,
+		MaximumGrantLifetime:        10 * time.Minute,
+		MaximumCertificateLifetimes: testLifetimes,
 	}
 }
 
 // startTrust serves one fresh trust service, as after a start of the machine.
 func startTrust(t *testing.T, manager CertificateKeyManager, listener net.Listener) pb.TrustClient {
 	t.Helper()
-	trust := NewTrustServerForSetup(setupService(manager), listenOnLoopback)
-	t.Cleanup(trust.Close)
+	return pb.NewTrustClient(serveTrust(t, NewTrustServerForSetup(setupConfig(manager)), listener))
+}
+
+func serveTrust(t *testing.T, trust *TrustServer, listener net.Listener) *grpc.ClientConn {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	served := make(chan error, 1)
 	go func() {
@@ -209,7 +205,7 @@ func startTrust(t *testing.T, manager CertificateKeyManager, listener net.Listen
 			t.Errorf("serve: %v", err)
 		}
 	})
-	return pb.NewTrustClient(connection)
+	return connection
 }
 
 func unixListener(t *testing.T) net.Listener {

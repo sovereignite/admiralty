@@ -27,12 +27,16 @@ error of `armory` has the code `Internal` and starts with `armory:` and the code
 `armory` answered with. The other calls need a client certificate of an adopted
 device, and `SetupPolicy` refuses them.
 
-The first `CreateDeviceCA` call also opens a TCP port that the kernel picks, for
-IPv4 and IPv6. The answer carries the port, and it stays the same while the program
-runs; `beacon` announces it. The network reaches `AdoptDevice` there and no other
-call. A connection needs TLS 1.3 and a client certificate under this machine's
-device root CA. The machine shows its own certificate and that of the issuing CA. A
-new connection gets the newest certificate. `armory` signs each connection with the
+`GetOwner` returns the SPIFFE ID of the machine's owner. It reads `admiralty`'s own
+record and asks nobody, so it also answers before the machine has a name and while
+`armory` is locked. `GetMachineCertificate` returns the machine's certificate and
+that of the issuing CA for the other services.
+
+The user's application reaches `AdoptDevice`, and no other call, on a TCP port that
+`NetworkPort.OpenPort` opens. The port is `signal/network`, the same as that of
+`armory` and `drydock`: it checks the certificate of the application and whether it
+may call. The machine shows its own certificate and that of the issuing CA, and a
+new connection gets the newest ones. `armory` signs each connection with the
 identity key, one at a time, because that key never leaves the TPM or HSM.
 
 The lifetimes of the three certificates are separate values, `lifetimes` in

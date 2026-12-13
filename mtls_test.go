@@ -7,15 +7,14 @@ package admiralty
 import (
 	"crypto/tls"
 	"testing"
-	"time"
 )
 
-func TestVerifyMutualTLSPeerAcceptsVerifiedTLS13Client(t *testing.T) {
+func TestVerifyMutualTLSPeerAcceptsAnApplication(t *testing.T) {
 	t.Parallel()
 
 	identity, private := testIdentity(t)
 	state := testTLSState(t, identity, private)
-	peer, err := VerifyMutualTLSPeer(state, testNow)
+	peer, err := VerifyMutualTLSPeer(state)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,6 +35,7 @@ func TestVerifyMutualTLSPeerRejectsNonMutualAndInvalidTLS(t *testing.T) {
 	t.Parallel()
 
 	identity, private := testIdentity(t)
+	other, _ := testIdentity(t)
 	valid := testTLSState(t, identity, private)
 	tests := map[string]tls.ConnectionState{
 		"incomplete": func() tls.ConnectionState {
@@ -52,22 +52,15 @@ func TestVerifyMutualTLSPeerRejectsNonMutualAndInvalidTLS(t *testing.T) {
 			Version:           tls.VersionTLS13,
 			HandshakeComplete: true,
 		},
-		"unverified client": func() tls.ConnectionState {
-			state := valid
-			state.VerifiedChains = nil
-			return state
-		}(),
+		"another key's name": testTLSState(t, other, private),
 	}
 	for name, state := range tests {
 		name, state := name, state
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if _, err := VerifyMutualTLSPeer(state, testNow); err == nil {
+			if _, err := VerifyMutualTLSPeer(state); err == nil {
 				t.Fatal("VerifyMutualTLSPeer succeeded")
 			}
 		})
-	}
-	if _, err := VerifyMutualTLSPeer(valid, testNow.Add(2*time.Hour)); err == nil {
-		t.Fatal("VerifyMutualTLSPeer accepted expired certificate")
 	}
 }

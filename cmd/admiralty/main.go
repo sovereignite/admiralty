@@ -12,7 +12,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"net"
 	"os"
 	"os/signal"
 	"syscall"
@@ -47,22 +46,26 @@ func run(arguments []string) error {
 		return err
 	}
 	defer func() { _ = keys.Close() }()
-	trust := admiralty.NewTrustServerForSetup(
-		func(ctx context.Context, identity admiralty.DeviceIdentity) (*admiralty.Service, error) {
-			return openService(ctx, identity, armory.NewClient(keys), lifetimes)
-		},
-		listenForAdoption,
-	)
-	defer trust.Close()
-	return socket.Serve(ctx, func(server *grpc.Server) {
-		pb.RegisterTrustServer(server, trust)
-	})
+	return serve(ctx, configuration(armory.NewClient(keys), lifetimes), socket.Serve)
 }
 
-// listenForAdoption listens on a port the kernel picks, with one IPv6 socket that
-// also takes IPv4 connections.
-func listenForAdoption() (net.Listener, error) {
-	return net.Listen("tcp", ":0")
+// serve answers calls on the Unix socket until ctx ends, and the application on
+// the network port once OpenPort has been called.
+func serve(
+	ctx context.Context,
+	config admiralty.ServiceConfig,
+	onSocket func(context.Context, func(*grpc.Server)) error,
+) error {
+	trust := admiralty.NewTrustServerForSetup(config)
+	port, err := trust.NewPort(nil)
+	if err != nil {
+		return err
+	}
+	defer port.Close()
+	return onSocket(ctx, func(server *grpc.Server) {
+		pb.RegisterTrustServer(server, trust)
+		pb.RegisterNetworkPortServer(server, port)
+	})
 }
 
 // lifetimes are one year for the device root CA, 90 days for the issuing CA and
@@ -73,28 +76,18 @@ var lifetimes = admiralty.CertificateLifetimes{
 	Device:    24 * time.Hour,
 }
 
-// openService keeps the trust state in memory. The policy authorizes the calls
+// configuration keeps the trust state in memory. The policy authorizes the calls
 // of the setup process only. The public snapshot builder and the publisher are
 // unset: every operation that needs one returns its error.
-func openService(
-	ctx context.Context,
-	identity admiralty.DeviceIdentity,
+func configuration(
 	keys admiralty.CertificateKeyManager,
 	lifetimes admiralty.CertificateLifetimes,
-) (*admiralty.Service, error) {
-	service, err := admiralty.NewService(admiralty.ServiceConfig{
-		Identity:                    identity,
+) admiralty.ServiceConfig {
+	return admiralty.ServiceConfig{
 		Store:                       admiralty.NewMemoryStore(),
 		KeyManager:                  keys,
 		Policy:                      admiralty.SetupPolicy{Lifetimes: lifetimes},
 		MaximumGrantLifetime:        10 * time.Minute,
 		MaximumCertificateLifetimes: lifetimes,
-	})
-	if err != nil {
-		return nil, err
 	}
-	if err := service.Open(ctx); err != nil {
-		return nil, err
-	}
-	return service, nil
 }

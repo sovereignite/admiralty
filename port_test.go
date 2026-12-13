@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: GPL-2.0-only
+//
+// Copyright (C) 2026 Sovereignite contributors
+
+package admiralty
+
+import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"net"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/peer"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/emptypb"
+
+	pb "github.com/sovereignite/signal/v1"
+)
+
+func listenOnLoopback() (net.Listener, error) { return net.Listen("tcp", "127.0.0.1:0") }
+
+// networkMachine is a machine with an open port.
+type networkMachine struct {
+	identity DeviceIdentity
+	keys     *softwareKeyManager
+	server   *TrustServer
+	setup    pb.TrustClient // over the Unix socket
+	address  string         // of the port
+}
+
+// newNetworkMachine returns a machine before its first CreateDeviceCA call.
+func newNetworkMachine(t *testing.T) *networkMachine {
+	t.Helper()
+	identity, keys := hsmMachine(t)
+	return openMachine(t, identity, keys, NewTrustServerForSetup(setupConfig(keys)))
+}
+
+func openMachine(
+	t *testing.T,
+	identity DeviceIdentity,
+	keys *softwareKeyManager,
+	server *TrustServer,
+) *networkMachine {
+	t.Helper()
+	port, err := server.NewPort(listenOnLoopback)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(port.Close)
+	answer, err := port.OpenPort(t.Context(), &emptypb.Empty{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer.GetService() != "admiralty" {
+		t.Errorf("the port is that of %q", answer.GetService())
+	}
+	return &networkMachine{
+		identity: identity,
+		keys:     keys,
+		server:   server,
+		setup:    pb.NewTrustClient(serveTrust(t, server, unixListener(t))),
+		address:  net.JoinHostPort("127.0.0.1", strconv.Itoa(int(answer.GetPort()))),
+	}
+}
+
+func (m *networkMachine) createDeviceCA(t *testing.T) *pb.CreateDeviceCAResponse {
+	t.Helper()
+	answer, err := m.setup.CreateDeviceCA(t.Context(), deviceCARequest(m.identity))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return answer
+}
+
+// dial connects to the machine's port as an application that knows the machine's
+// name.
+func (m *networkMachine) dial(t *testing.T, application DeviceIdentity, key *ecdsa.PrivateKey) pb.TrustClient {
+	t.Helper()
+	return m.dialWith(t, tls.Certificate{
+		Certificate: [][]byte{applicationCertificate(t, application, key).Raw},
+		PrivateKey:  key,
+	})
+}
+
+func (m *networkMachine) dialWith(t *testing.T, certificate tls.Certificate) pb.TrustClient {
+	t.Helper()
+	connection, err := grpc.NewClient(
+		"passthrough:///"+m.address,
+		grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{
+			MinVersion:         tls.VersionTLS13,
+			Certificates:       []tls.Certificate{certificate},
+			InsecureSkipVerify: true, //nolint:gosec // VerifyConnection checks the name.
+			VerifyConnection: func(state tls.ConnectionState) error {
+				machine := state.PeerCertificates[0]
+				if len(machine.URIs) != 1 || machine.URIs[0].String() != m.identity.SPIFFEID {
+					return errors.New("another machine answered")
+				}
+				return checkIdentityKey(machine.PublicKey, m.identity)
+			},
+		})),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = connection.Close() })
+	return pb.NewTrustClient(connection)
+}
+
+func (m *networkMachine) adopt(
+	t *testing.T,
+	client pb.TrustClient,
+	options ...grpc.CallOption,
+) (*pb.AdoptDeviceResponse, error) {
+	t.Helper()
+	return client.AdoptDevice(t.Context(), &pb.AdoptDeviceRequest{PeerId: m.identity.PeerID}, options...)
+}
+
+func TestTheNetworkReachesOnlyAdoptDevice(t *testing.T) {
+	machine := newNetworkMachine(t)
+	machine.createDeviceCA(t)
+	application, key := testIdentity(t)
+	client := machine.dial(t, application, key)
+
+	// No policy for adoption is set, and that is AdoptDevice's own answer.
+	_, err := machine.adopt(t, client)
+	if status.Code(err) != codes.PermissionDenied ||
+		!strings.Contains(err.Error(), ErrAuthorizationUnavailable.Error()) {
+		t.Errorf("AdoptDevice() over the network = %v", err)
+	}
+
+	signed := len(machine.keys.requests)
+	for name, call := range map[string]func() error{
+		"CreateDeviceCA": func() error {
+			_, err := client.CreateDeviceCA(t.Context(), deviceCARequest(machine.identity))
+			return err
+		},
+		"GetOwner": func() error {
+			_, err := client.GetOwner(t.Context(), &emptypb.Empty{})
+			return err
+		},
+		"GetMachineCertificate": func() error {
+			_, err := client.GetMachineCertificate(t.Context(), &emptypb.Empty{})
+			return err
+		},
+		"GetTrustRelationships": func() error {
+			_, err := client.GetTrustRelationships(t.Context(), &emptypb.Empty{})
+			return err
+		},
+		"RevokeTrust": func() error {
+			_, err := client.RevokeTrust(t.Context(), &pb.RevokeTrustRequest{RelationshipId: "a"})
+			return err
+		},
+		"Federate": func() error {
+			_, err := client.Federate(t.Context(), &pb.FederateRequest{RemoteTrustDomain: "a"})
+			return err
+		},
+	} {
+		if err := call(); status.Code(err) != codes.Unimplemented {
+			t.Errorf("%s() over the network = %v, want Unimplemented", name, err)
+		}
+	}
+	if len(machine.keys.requests) != signed {
+		t.Error("a call over the network asked armory for a certificate")
+	}
+}
+
+func TestThePortHasTheMachinesNewestCertificate(t *testing.T) {
+	machine := newNetworkMachine(t)
+	application, key := testIdentity(t)
+	if _, err := machine.adopt(t, machine.dial(t, application, key)); status.Code(err) != codes.Unavailable {
+		t.Errorf("AdoptDevice() before CreateDeviceCA() = %v, want no connection", err)
+	}
+	if answer, err := machine.setup.GetMachineCertificate(
+		t.Context(),
+		&emptypb.Empty{},
+	); status.Code(err) != codes.FailedPrecondition {
+		t.Errorf("GetMachineCertificate() before CreateDeviceCA() = %v, %v", answer, err)
+	}
+
+	chain := func(client pb.TrustClient) [][]byte {
+		t.Helper()
+		var server peer.Peer
+		if _, err := machine.adopt(t, client, grpc.Peer(&server)); status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("AdoptDevice() = %v", err)
+		}
+		var shown [][]byte
+		for _, certificate := range server.AuthInfo.(credentials.TLSInfo).State.PeerCertificates {
+			shown = append(shown, certificate.Raw)
+		}
+		return shown
+	}
+	var last [][]byte
+	for range 2 {
+		created := machine.createDeviceCA(t)
+		want := [][]byte{created.GetDeviceCertificateDer(), created.GetIssuingCaCertificateDer()}
+		answer, err := machine.setup.GetMachineCertificate(t.Context(), &emptypb.Empty{})
+		if err != nil || !slices.EqualFunc(answer.GetCertificateChainDer(), want, bytes.Equal) {
+			t.Errorf("GetMachineCertificate() is not what CreateDeviceCA() returned: %v", err)
+		}
+		if !slices.EqualFunc(chain(machine.dial(t, application, key)), want, bytes.Equal) {
+			t.Error("a new connection did not get the newest certificates")
+		}
+		if last != nil && bytes.Equal(last[0], want[0]) {
+			t.Fatal("the second call returned the same machine certificate")
+		}
+		last = want
+	}
+	for _, certificate := range last {
+		if _, err := x509.ParseCertificate(certificate); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// brokenStore has a record that cannot be read.
+type brokenStore struct{ *MemoryStore }
+
+func (brokenStore) Load() (Snapshot, error) { return Snapshot{}, ErrStateRollback }
+
+func TestNobodyOwnsTheMachineOnlyIfTheRecordSaysSo(t *testing.T) {
+	config := setupConfig(untouchedKeyManager{t})
+	config.Store = brokenStore{}
+	answer, err := NewTrustServerForSetup(config).GetOwner(t.Context(), &emptypb.Empty{})
+	if status.Code(err) != codes.Internal || answer != nil {
+		t.Errorf("GetOwner() without a readable record = %v, %v", answer, err)
+	}
+}

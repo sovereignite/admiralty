@@ -9,7 +9,9 @@ import (
 	"errors"
 	"net"
 	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,9 +21,11 @@ import (
 	"github.com/sovereignite/galley"
 	"github.com/sovereignite/signal/socket"
 	pb "github.com/sovereignite/signal/v1"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 func TestRunNeedsItsSocket(t *testing.T) {
@@ -65,15 +69,7 @@ func (k untouchedKeys) SignHandshake(context.Context, []byte) ([]byte, error) {
 
 func createDeviceCA(ctx context.Context, t *testing.T, lifetimes admiralty.CertificateLifetimes) error {
 	t.Helper()
-	server := admiralty.NewTrustServerForSetup(
-		func(ctx context.Context, identity admiralty.DeviceIdentity) (*admiralty.Service, error) {
-			return openService(ctx, identity, untouchedKeys{t}, lifetimes)
-		},
-		func() (net.Listener, error) {
-			t.Error("a port was opened")
-			return nil, errors.New("unexpected")
-		},
-	)
+	server := admiralty.NewTrustServerForSetup(configuration(untouchedKeys{t}, lifetimes))
 	_, err := server.CreateDeviceCA(ctx, &pb.CreateDeviceCARequest{
 		IpnsName: galley.CanonicalTestVectorIPNS,
 		PeerId:   galley.CanonicalTestVectorPeerID,
@@ -130,22 +126,70 @@ func TestSocketUnitAdmitsOnlyRoot(t *testing.T) {
 	}
 }
 
-func TestAdoptionListenerTakesIPv4AndIPv6OnOnePort(t *testing.T) {
-	listener, err := listenForAdoption()
+// The port takes IPv4 and IPv6 connections until the program ends.
+func TestTheNetworkPortOpensOnceAndClosesAtTheEnd(t *testing.T) {
+	directory, err := os.MkdirTemp("", "a")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = listener.Close() }()
-	_, port, err := net.SplitHostPort(listener.Addr().String())
+	defer func() { _ = os.RemoveAll(directory) }()
+	path := filepath.Join(directory, "a.sock")
+	listener, err := net.Listen("unix", path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, address := range []string{"127.0.0.1", "::1"} {
-		connection, err := net.Dial("tcp", net.JoinHostPort(address, port))
+	ctx, stop := context.WithCancel(t.Context())
+	ended := make(chan error, 1)
+	go func() {
+		ended <- serve(ctx, configuration(untouchedKeys{t}, lifetimes),
+			func(ctx context.Context, register func(*grpc.Server)) error {
+				return socket.ServeListener(ctx, listener, register)
+			},
+		)
+	}()
+	connection, err := socket.DialPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = connection.Close() }()
+	owner, err := pb.NewTrustClient(connection).GetOwner(t.Context(), &emptypb.Empty{})
+	if err != nil || owner.GetOwnerSpiffeId() != "" {
+		t.Errorf("GetOwner() = %v, %v", owner, err)
+	}
+	ports := pb.NewNetworkPortClient(connection)
+	first, err := ports.OpenPort(t.Context(), &emptypb.Empty{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := ports.OpenPort(t.Context(), &emptypb.Empty{})
+	if err != nil || second.GetPort() != first.GetPort() || first.GetPort() == 0 {
+		t.Errorf("OpenPort() = %v, then %v, %v", first, second, err)
+	}
+	addresses := []string{
+		net.JoinHostPort("127.0.0.1", strconv.Itoa(int(first.GetPort()))),
+		net.JoinHostPort("::1", strconv.Itoa(int(first.GetPort()))),
+	}
+	for _, address := range addresses {
+		application, err := net.Dial("tcp", address)
 		if err != nil {
 			t.Errorf("connect to %s: %v", address, err)
 			continue
 		}
-		_ = connection.Close()
+		defer func() { _ = application.Close() }()
+	}
+	stop()
+	select {
+	case err := <-ended:
+		if err != nil {
+			t.Errorf("serve() = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the program waits for a connection that sends nothing")
+	}
+	for _, address := range addresses {
+		if application, err := net.Dial("tcp", address); err == nil {
+			_ = application.Close()
+			t.Errorf("%s is still open", address)
+		}
 	}
 }

@@ -75,8 +75,6 @@ type Service struct {
 	createMu  sync.Mutex
 	// created is the last answer of createDeviceCA.
 	created atomic.Pointer[DeviceCertificates]
-	// handshakes holds the turn of the one connection that armory signs.
-	handshakes chan struct{}
 
 	config   ServiceConfig
 	opened   bool
@@ -112,13 +110,16 @@ func NewService(config ServiceConfig) (*Service, error) {
 	if !isNil(config.KeyManager) {
 		config.KeyManager = namedKeyManager{config.KeyManager}
 	}
-	return &Service{config: config, handshakes: make(chan struct{}, 1)}, nil
+	return &Service{config: config}, nil
 }
 
 // Open loads and validates durable state. First open atomically binds the
 // state root to the configured lifetime identity and picks the first serial at
 // random: the CA key outlives the state, so counting from one again would give
 // two certificates of the same CA one serial.
+//
+// A record of another identity is from before the key hardware was erased. It is
+// replaced, unless somebody has adopted that identity.
 func (s *Service) Open(ctx context.Context) error {
 	if ctx == nil {
 		return errors.New("trust open context is required")
@@ -162,7 +163,27 @@ func (s *Service) Open(ctx context.Context) error {
 			}
 			snapshot = next
 		} else if snapshot.Identity != s.config.Identity {
-			return errors.New("durable trust identity does not match configured identity")
+			if hasRelationship(snapshot) {
+				return fmt.Errorf(
+					"the record is that of %s, which somebody has adopted",
+					snapshot.Identity.PeerID,
+				)
+			}
+			next := emptySnapshot()
+			next.Identity = s.config.Identity
+			next.Revision = snapshot.Revision + 1
+			next.NextSerial = randomFirstSerial()
+			if err := s.config.Store.Commit(snapshot.Revision, next); err != nil {
+				if !errors.Is(err, ErrRevisionConflict) {
+					return fmt.Errorf("start the record of a new identity: %w", err)
+				}
+				snapshot, err = s.config.Store.Load()
+				if err != nil {
+					return fmt.Errorf("reload trust state: %w", err)
+				}
+				continue
+			}
+			snapshot = next
 		}
 		if len(snapshot.PendingCertificates) != 0 {
 			now := s.config.Clock.Now().UTC()
@@ -1047,7 +1068,7 @@ func (s *Service) authorizedInput(
 	if err != nil {
 		return VerifiedMTLSPeer{}, Snapshot{}, time.Time{}, err
 	}
-	peer, err := VerifyMutualTLSPeer(state, now)
+	peer, err := VerifyMutualTLSPeer(state)
 	if err != nil {
 		return VerifiedMTLSPeer{}, Snapshot{}, time.Time{}, err
 	}
@@ -1429,6 +1450,26 @@ func ownerState(
 		}
 	}
 	return active, authorized
+}
+
+func hasRelationship(snapshot Snapshot) bool {
+	for _, relationship := range snapshot.Relationships {
+		if relationship.Phase != RelationshipPhaseRevoked {
+			return true
+		}
+	}
+	return false
+}
+
+// ownerIn returns the SPIFFE ID of the machine's owner, or "" if it has none.
+func ownerIn(snapshot Snapshot) string {
+	for _, relationship := range snapshot.Relationships {
+		if relationship.Role == OwnershipRoleOwner &&
+			relationship.Phase == RelationshipPhaseAuthorized {
+			return relationship.PrincipalSPIFFEID
+		}
+	}
+	return ""
 }
 
 func requireAuthorizedPrincipal(

@@ -11,7 +11,6 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
-	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -37,16 +36,14 @@ func TestCreateDeviceCAKeepsTheCAsAndRenewsTheMachineCertificate(t *testing.T) {
 	) (AuthorizationGrant, error) {
 		return grantFor(intent, fmt.Sprintf("create_device_ca_%04d", intent.CurrentRevision)), nil
 	})
-	opens := 0
-	server := NewTrustServerForSetup(func(
-		_ context.Context,
-		identity DeviceIdentity,
-	) (*Service, error) {
-		opens++
-		service, _, _, _ := newTestService(t, identity, manager, policy, nil)
-		return service, nil
-	}, listenOnLoopback)
-	defer server.Close()
+	server := NewTrustServerForSetup(ServiceConfig{
+		Store:                       NewMemoryStore(),
+		KeyManager:                  manager,
+		Policy:                      policy,
+		Clock:                       fixedClock{now: testNow},
+		MaximumGrantLifetime:        time.Hour,
+		MaximumCertificateLifetimes: testLifetimes,
+	})
 	stranger, strangerPrivate := testIdentity(t)
 	if _, err := server.GetTrustRelationships(
 		peerContextWithTLS(testTLSState(t, stranger, strangerPrivate)),
@@ -96,10 +93,8 @@ func TestCreateDeviceCAKeepsTheCAsAndRenewsTheMachineCertificate(t *testing.T) {
 	if bytes.Equal(first.GetDeviceCertificateDer(), second.GetDeviceCertificateDer()) {
 		t.Fatal("the second call returned the same machine certificate")
 	}
-	if opens != 1 ||
-		manager.signed[armory.RoleDeviceRootCA] != 2 ||
-		manager.signed[armory.RoleDeviceIssuingCA] != 2 {
-		t.Fatalf("opened %d times, signed %v", opens, manager.signed)
+	if manager.signed[armory.RoleDeviceRootCA] != 2 || manager.signed[armory.RoleDeviceIssuingCA] != 2 {
+		t.Fatalf("signed %v", manager.signed)
 	}
 
 	other, _ := testIdentity(t)
@@ -115,10 +110,7 @@ func TestCreateDeviceCAKeepsTheCAsAndRenewsTheMachineCertificate(t *testing.T) {
 func TestCreateDeviceCARejectsAnIdentityThatDoesNotMatch(t *testing.T) {
 	local, _ := testIdentity(t)
 	other, _ := testIdentity(t)
-	server := NewTrustServerForSetup(func(context.Context, DeviceIdentity) (*Service, error) {
-		t.Error("the trust service was opened")
-		return nil, errors.New("unexpected")
-	}, nil)
+	server := setupServer(t, untouchedKeyManager{t})
 	_, err := server.CreateDeviceCA(
 		t.Context(),
 		&pb.CreateDeviceCARequest{IpnsName: local.CanonicalIPNS, PeerId: other.PeerID},
@@ -132,9 +124,7 @@ func TestCreateDeviceCARejectsAnIdentityThatDoesNotMatch(t *testing.T) {
 // call.
 func setupServer(t *testing.T, manager CertificateKeyManager) *TrustServer {
 	t.Helper()
-	server := NewTrustServerForSetup(setupService(manager), listenOnLoopback)
-	t.Cleanup(server.Close)
-	return server
+	return NewTrustServerForSetup(setupConfig(manager))
 }
 
 func deviceCARequest(identity DeviceIdentity) *pb.CreateDeviceCARequest {

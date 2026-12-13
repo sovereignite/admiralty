@@ -9,11 +9,9 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"net"
 	"sync"
 	"time"
 
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/peer"
@@ -25,40 +23,32 @@ import (
 )
 
 // TrustServer implements the sovereignite.v1.Trust gRPC service by delegating
-// to the trust domain Service. CreateDeviceCA is for the setup process on this
-// machine. Every other RPC extracts the mTLS peer from the gRPC transport
-// credentials and forwards it to the domain layer. AdoptDevice alone is also
-// reachable over the network, after the first CreateDeviceCA call.
+// to the trust domain Service. CreateDeviceCA, GetOwner and GetMachineCertificate
+// are for the machine's own services. Every other RPC extracts the mTLS peer from
+// the gRPC transport credentials and forwards it to the domain layer. The user's
+// application reaches AdoptDevice alone, on the port of NewPort.
 type TrustServer struct {
 	pb.UnimplementedTrustServer
 
-	open   func(context.Context, DeviceIdentity) (*Service, error)
-	listen func() (net.Listener, error)
+	config ServiceConfig
 
-	mu           sync.Mutex
-	service      *Service
-	adoption     *grpc.Server
-	adoptionPort uint32
+	mu      sync.Mutex
+	service *Service
 }
 
 // NewTrustServer wraps a pre-configured trust Service for gRPC exposure.
 func NewTrustServer(svc *Service) *TrustServer {
-	return &TrustServer{service: svc}
+	return &TrustServer{config: svc.config, service: svc}
 }
 
 // NewTrustServerForSetup returns a server that opens the trust service for the
-// identity in the first CreateDeviceCA call, and then the TCP listener on which
-// the network reaches AdoptDevice.
-func NewTrustServerForSetup(
-	open func(context.Context, DeviceIdentity) (*Service, error),
-	listen func() (net.Listener, error),
-) *TrustServer {
-	return &TrustServer{open: open, listen: listen}
+// identity in the first CreateDeviceCA call. The configuration has no identity.
+func NewTrustServerForSetup(config ServiceConfig) *TrustServer {
+	return &TrustServer{config: config}
 }
 
 // CreateDeviceCA returns the device root CA, the issuing CA below it and the
-// machine's own certificate, and creates the ones that do not exist. It also
-// returns the port of AdoptDevice.
+// machine's own certificate, and creates the ones that do not exist.
 func (s *TrustServer) CreateDeviceCA(
 	ctx context.Context,
 	req *pb.CreateDeviceCARequest,
@@ -75,23 +65,18 @@ func (s *TrustServer) CreateDeviceCA(
 	if err != nil {
 		return nil, translateError(err)
 	}
-	port, err := s.serveAdoption(service)
-	if err != nil {
-		return nil, translateError(err)
-	}
-	relationships, err := service.GetTrustRelationships()
+	owner, err := s.owner()
 	if err != nil {
 		return nil, translateError(err)
 	}
 	adoptionState := pb.AdoptionState_ADOPTION_STATE_UNADOPTED
-	if len(relationships) != 0 {
+	if owner != "" {
 		adoptionState = pb.AdoptionState_ADOPTION_STATE_ADOPTED
 	}
 	return &pb.CreateDeviceCAResponse{
 		CaCertificateDer:        certificates.RootCA,
 		DeviceCertificateDer:    certificates.Device,
 		AdoptionState:           adoptionState,
-		AdoptionPort:            port,
 		IssuingCaCertificateDer: certificates.IssuingCA,
 	}, nil
 }
@@ -106,13 +91,19 @@ func (s *TrustServer) serviceFor(
 	defer s.mu.Unlock()
 	service := s.service
 	if service == nil {
+		config := s.config
+		config.Identity = identity
 		var err error
-		service, err = s.open(ctx, identity)
+		service, err = NewService(config)
 		if err != nil {
 			return nil, translateError(err)
 		}
+		if err := service.Open(ctx); err != nil {
+			return nil, translateError(err)
+		}
 	}
-	// A refused caller neither sets this machine's identity nor learns it.
+	// A refused caller neither sets this machine's identity nor learns it. The next
+	// call with another identity replaces the record that Open has started.
 	if err := service.AuthorizeSetup(ctx); err != nil {
 		return nil, translateError(err)
 	}

@@ -7,7 +7,7 @@ package admiralty
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
+	"crypto"
 	"crypto/x509"
 	"errors"
 	"net/url"
@@ -1237,7 +1237,7 @@ func TestFederateRejectsNonCanonicalTrustDomain(t *testing.T) {
 
 func newSoftwareKeyManagerWithPurpose(
 	t *testing.T,
-	devicePrivate ed25519.PrivateKey,
+	devicePrivate crypto.Signer,
 	role armory.Role,
 	purpose armory.KeyPurpose,
 ) *softwareKeyManager {

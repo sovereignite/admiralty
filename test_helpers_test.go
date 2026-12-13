@@ -13,7 +13,6 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"errors"
 	"math/big"
 	"net/url"
@@ -48,21 +47,17 @@ func (c fixedClock) Now() time.Time {
 	return c.now
 }
 
-func testIdentity(t *testing.T) (DeviceIdentity, ed25519.PrivateKey) {
+// testIdentity is a machine or an application, both of which have a P-256 key.
+func testIdentity(t *testing.T) (DeviceIdentity, *ecdsa.PrivateKey) {
 	t.Helper()
-	public, private, err := ed25519.GenerateKey(rand.Reader)
+	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	libp2pPublic, err := libp2pcrypto.UnmarshalEd25519PublicKey(public)
+	public, err := libp2pcrypto.ECDSAPublicKeyFromPubKey(private.PublicKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return identityOf(t, libp2pPublic), private
-}
-
-func identityOf(t *testing.T, public libp2pcrypto.PubKey) DeviceIdentity {
-	t.Helper()
 	derived, err := hull.DerivePublicIdentity(
 		0x81000011,
 		public,
@@ -77,18 +72,17 @@ func identityOf(t *testing.T, public libp2pcrypto.PubKey) DeviceIdentity {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return identity
+	return identity, private
 }
 
 // hsmMachine has keys of the same types as a machine with an HSM.
 func hsmMachine(t *testing.T) (DeviceIdentity, *softwareKeyManager) {
 	t.Helper()
-	_, private := testIdentity(t)
+	identity, private := testIdentity(t)
 	manager := newSoftwareKeyManager(t, private)
 	for role, curve := range map[armory.Role]elliptic.Curve{
-		armory.RoleDeviceRootCA:       elliptic.P521(),
-		armory.RoleDeviceIssuingCA:    elliptic.P384(),
-		armory.RoleDeviceIPNSIdentity: elliptic.P256(),
+		armory.RoleDeviceRootCA:    elliptic.P521(),
+		armory.RoleDeviceIssuingCA: elliptic.P384(),
 	} {
 		key, err := ecdsa.GenerateKey(curve, rand.Reader)
 		if err != nil {
@@ -96,81 +90,50 @@ func hsmMachine(t *testing.T) (DeviceIdentity, *softwareKeyManager) {
 		}
 		manager.keys[role] = key
 	}
-	public, err := libp2pcrypto.ECDSAPublicKeyFromPubKey(
-		manager.keys[armory.RoleDeviceIPNSIdentity].(*ecdsa.PrivateKey).PublicKey,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return identityOf(t, public), manager
+	return identity, manager
 }
 
-func testTLSState(
+// applicationCertificate is the certificate that an application signs itself.
+func applicationCertificate(
 	t *testing.T,
 	identity DeviceIdentity,
-	subjectPrivate ed25519.PrivateKey,
-) tls.ConnectionState {
+	private *ecdsa.PrivateKey,
+) *x509.Certificate {
 	t.Helper()
-	caPublic, caPrivate, err := ed25519.GenerateKey(rand.Reader)
+	name, err := url.Parse(identity.SPIFFEID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	caTemplate := &x509.Certificate{
+	template := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: "test adoption root"},
-		NotBefore:             testNow.Add(-time.Hour),
-		NotAfter:              testNow.Add(time.Hour),
-		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
-		BasicConstraintsValid: true,
-		IsCA:                  true,
-	}
-	caDER, err := x509.CreateCertificate(
-		rand.Reader,
-		caTemplate,
-		caTemplate,
-		caPublic,
-		caPrivate,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ca, err := x509.ParseCertificate(caDER)
-	if err != nil {
-		t.Fatal(err)
-	}
-	spiffeURI, err := url.Parse(identity.SPIFFEID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	leafTemplate := &x509.Certificate{
-		SerialNumber:          big.NewInt(2),
-		Subject:               pkix.Name{CommonName: identity.SPIFFEID},
 		NotBefore:             testNow.Add(-time.Minute),
 		NotAfter:              testNow.Add(time.Hour),
 		KeyUsage:              x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 		BasicConstraintsValid: true,
-		URIs:                  []*url.URL{spiffeURI},
+		URIs:                  []*url.URL{name},
 	}
-	leafDER, err := x509.CreateCertificate(
-		rand.Reader,
-		leafTemplate,
-		ca,
-		subjectPrivate.Public(),
-		caPrivate,
-	)
+	encoded, err := x509.CreateCertificate(rand.Reader, template, template, private.Public(), private)
 	if err != nil {
 		t.Fatal(err)
 	}
-	leaf, err := x509.ParseCertificate(leafDER)
+	certificate, err := x509.ParseCertificate(encoded)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return certificate
+}
+
+func testTLSState(
+	t *testing.T,
+	identity DeviceIdentity,
+	private *ecdsa.PrivateKey,
+) tls.ConnectionState {
+	t.Helper()
 	return tls.ConnectionState{
 		Version:           tls.VersionTLS13,
 		HandshakeComplete: true,
-		PeerCertificates:  []*x509.Certificate{leaf, ca},
-		VerifiedChains:    [][]*x509.Certificate{{leaf, ca}},
+		PeerCertificates:  []*x509.Certificate{applicationCertificate(t, identity, private)},
 	}
 }
 
@@ -282,7 +245,7 @@ type softwareKeyManager struct {
 
 func newSoftwareKeyManager(
 	t *testing.T,
-	devicePrivate ed25519.PrivateKey,
+	devicePrivate crypto.Signer,
 ) *softwareKeyManager {
 	t.Helper()
 	manager := &softwareKeyManager{
@@ -338,17 +301,8 @@ func (m *softwareKeyManager) SignHandshake(_ context.Context, transcriptHash []b
 		m.keys[armory.RoleDeviceIPNSIdentity],
 		rand.Reader,
 		slices.Concat([]byte(strings.Repeat(" ", 64)+"TLS 1.3, server CertificateVerify\x00"), transcriptHash),
-		handshakeHash(m.keys[armory.RoleDeviceIPNSIdentity]),
+		crypto.SHA256,
 	)
-}
-
-// handshakeHash is SHA-256 for the P-256 key of a real machine. Ed25519 signs
-// the message itself.
-func handshakeHash(key crypto.Signer) crypto.Hash {
-	if _, ok := key.(ed25519.PrivateKey); ok {
-		return 0
-	}
-	return crypto.SHA256
 }
 
 func (m *softwareKeyManager) certificate(_ context.Context, role armory.Role) ([]byte, error) {

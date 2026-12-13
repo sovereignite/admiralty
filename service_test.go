@@ -15,6 +15,7 @@ import (
 	"errors"
 	"math/big"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1312,30 +1313,67 @@ func TestConcurrentRevokeAndAdoptConflict(t *testing.T) {
 	}
 }
 
-func TestOpenRejectsMismatchedIdentity(t *testing.T) {
+// An identity is new when the key hardware was erased.
+func TestANewIdentityGetsANewRecordUnlessTheMachineHasAnOwner(t *testing.T) {
 	t.Parallel()
 
-	local, _ := testIdentity(t)
-	other, _ := testIdentity(t)
+	first, firstPrivate := testIdentity(t)
+	second, _ := testIdentity(t)
+	owner, ownerPrivate := testIdentity(t)
 	store := NewMemoryStore()
-	store.snapshot = emptySnapshot()
-	store.snapshot.Identity = other
-	store.snapshot.Revision = 1
-	var service *Service
-	config := ServiceConfig{
-		Identity:             local,
-		Store:                store,
-		Policy:               AuthorizationPolicyFunc(nil),
-		Clock:                fixedClock{now: testNow},
-		MaximumGrantLifetime: time.Hour,
+	policy := AuthorizationPolicyFunc(func(
+		_ context.Context,
+		intent AuthorizationIntent,
+	) (AuthorizationGrant, error) {
+		grant := grantFor(intent, rand.Text())
+		grant.OwnershipRole = OwnershipRoleOwner
+		grant.RelationshipPhase = RelationshipPhaseAuthorized
+		return grant, nil
+	})
+	service, _, _ := newTestServiceOnStore(t, first, store, newSoftwareKeyManager(t, firstPrivate), policy, nil)
+	if _, err := service.InitializeLocalCA(t.Context()); err != nil {
+		t.Fatal(err)
 	}
-	var err error
-	service, err = NewService(config)
+	before, err := store.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := service.Open(context.Background()); err == nil {
-		t.Fatal("Open accepted mismatched identity")
+	service, _, _ = newTestServiceOnStore(t, second, store, nil, policy, nil)
+	after, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Identity != second || len(after.ActiveCACertificate) != 0 || len(after.AppliedGrants) != 0 {
+		t.Errorf("the record of the new identity is %+v", after)
+	}
+	if after.Revision <= before.Revision {
+		t.Errorf("the revision went from %d to %d", before.Revision, after.Revision)
+	}
+
+	if _, err := service.AdoptDevice(
+		t.Context(),
+		testTLSState(t, owner, ownerPrivate),
+		second.PeerID,
+	); err != nil {
+		t.Fatal(err)
+	}
+	again, err := NewService(ServiceConfig{
+		Identity:             first,
+		Store:                store,
+		MaximumGrantLifetime: time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := again.Open(t.Context()); err == nil || !strings.Contains(err.Error(), second.PeerID) {
+		t.Errorf("Open() for another identity of an adopted machine = %v", err)
+	}
+	kept, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ownerIn(kept) != owner.SPIFFEID {
+		t.Errorf("the owner is %q, want %s", ownerIn(kept), owner.SPIFFEID)
 	}
 }
 
