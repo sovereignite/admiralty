@@ -45,7 +45,8 @@ func TestCreateDeviceCAKeepsTheCAsAndRenewsTheMachineCertificate(t *testing.T) {
 		opens++
 		service, _, _, _ := newTestService(t, identity, manager, policy, nil)
 		return service, nil
-	})
+	}, listenOnLoopback)
+	defer server.Close()
 	stranger, strangerPrivate := testIdentity(t)
 	if _, err := server.GetTrustRelationships(
 		peerContextWithTLS(testTLSState(t, stranger, strangerPrivate)),
@@ -117,7 +118,7 @@ func TestCreateDeviceCARejectsAnIdentityThatDoesNotMatch(t *testing.T) {
 	server := NewTrustServerForSetup(func(context.Context, DeviceIdentity) (*Service, error) {
 		t.Error("the trust service was opened")
 		return nil, errors.New("unexpected")
-	})
+	}, nil)
 	_, err := server.CreateDeviceCA(
 		t.Context(),
 		&pb.CreateDeviceCARequest{IpnsName: local.CanonicalIPNS, PeerId: other.PeerID},
@@ -129,8 +130,11 @@ func TestCreateDeviceCARejectsAnIdentityThatDoesNotMatch(t *testing.T) {
 
 // setupServer is the trust server as cmd/admiralty builds it, before its first
 // call.
-func setupServer(manager CertificateKeyManager) *TrustServer {
-	return NewTrustServerForSetup(setupService(manager))
+func setupServer(t *testing.T, manager CertificateKeyManager) *TrustServer {
+	t.Helper()
+	server := NewTrustServerForSetup(setupService(manager), listenOnLoopback)
+	t.Cleanup(server.Close)
+	return server
 }
 
 func deviceCARequest(identity DeviceIdentity) *pb.CreateDeviceCARequest {
@@ -140,7 +144,7 @@ func deviceCARequest(identity DeviceIdentity) *pb.CreateDeviceCARequest {
 func TestCreateDeviceCAAuthorizesEveryCall(t *testing.T) {
 	local, localPrivate := testIdentity(t)
 	other, _ := testIdentity(t)
-	server := setupServer(newSoftwareKeyManager(t, localPrivate))
+	server := setupServer(t, newSoftwareKeyManager(t, localPrivate))
 	setup := callerContext(&net.UnixAddr{Net: "unix"})
 	if _, err := server.CreateDeviceCA(setup, deviceCARequest(local)); err != nil {
 		t.Fatal(err)
@@ -161,7 +165,7 @@ func TestCreateDeviceCAAuthorizesEveryCall(t *testing.T) {
 func TestARefusedCallDoesNotSetTheIdentity(t *testing.T) {
 	local, localPrivate := testIdentity(t)
 	other, _ := testIdentity(t)
-	server := setupServer(newSoftwareKeyManager(t, localPrivate))
+	server := setupServer(t, newSoftwareKeyManager(t, localPrivate))
 	_, err := server.CreateDeviceCA(
 		callerContext(&net.TCPAddr{IP: net.IPv6loopback, Port: 1}),
 		deviceCARequest(other),
@@ -180,7 +184,7 @@ func TestCreateDeviceCARefusesAnIdentityOfAnotherKey(t *testing.T) {
 	local, localPrivate := testIdentity(t)
 	other, _ := testIdentity(t)
 	manager := newSoftwareKeyManager(t, localPrivate)
-	server := setupServer(manager)
+	server := setupServer(t, manager)
 	setup := callerContext(&net.UnixAddr{Net: "unix"})
 	_, err := server.CreateDeviceCA(setup, deviceCARequest(other))
 	if status.Code(err) != codes.InvalidArgument {
@@ -229,7 +233,7 @@ func TestAnErrorOfArmoryIsNotTheCallersMistake(t *testing.T) {
 			"Metadata":         refusingKeyManager{newSoftwareKeyManager(t, localPrivate), refusal},
 			"IssueCertificate": issuing,
 		} {
-			_, err := setupServer(manager).CreateDeviceCA(setup, deviceCARequest(local))
+			_, err := setupServer(t, manager).CreateDeviceCA(setup, deviceCARequest(local))
 			if status.Code(err) != codes.Internal ||
 				!strings.Contains(status.Convert(err).Message(), "armory: "+code.String()+": the reason") {
 				t.Errorf("CreateDeviceCA() after %s from %s = %v", code, call, err)
@@ -242,7 +246,7 @@ func TestCreateDeviceCAAnswersCallsAtTheSameTime(t *testing.T) {
 	local, localPrivate := testIdentity(t)
 	manager := newSoftwareKeyManager(t, localPrivate)
 	manager.delay = 100 * time.Millisecond
-	server := setupServer(manager)
+	server := setupServer(t, manager)
 	setup := callerContext(&net.UnixAddr{Net: "unix"})
 	responses := make([]*pb.CreateDeviceCAResponse, 8)
 	var calls sync.WaitGroup
@@ -266,7 +270,7 @@ func TestCreateDeviceCAAnswersCallsAtTheSameTime(t *testing.T) {
 func TestCreateDeviceCAUsesArmorysNewIssuingKey(t *testing.T) {
 	local, localPrivate := testIdentity(t)
 	manager := newSoftwareKeyManager(t, localPrivate)
-	server := setupServer(manager)
+	server := setupServer(t, manager)
 	setup := callerContext(&net.UnixAddr{Net: "unix"})
 	first, err := server.CreateDeviceCA(setup, deviceCARequest(local))
 	if err != nil {

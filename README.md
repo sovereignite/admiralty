@@ -27,6 +27,14 @@ error of `armory` has the code `Internal` and starts with `armory:` and the code
 `armory` answered with. The other calls need a client certificate of an adopted
 device, and `SetupPolicy` refuses them.
 
+The first `CreateDeviceCA` call also opens a TCP port that the kernel picks, for
+IPv4 and IPv6. The answer carries the port, and it stays the same while the program
+runs; `beacon` announces it. The network reaches `AdoptDevice` there and no other
+call. A connection needs TLS 1.3 and a client certificate under this machine's
+device root CA. The machine shows its own certificate and that of the issuing CA. A
+new connection gets the newest certificate. `armory` signs each connection with the
+identity key, one at a time, because that key never leaves the TPM or HSM.
+
 The lifetimes of the three certificates are separate values, `lifetimes` in
 `cmd/admiralty/main.go`: 365 days for the device root CA, 90 days for the issuing
 CA, 24 hours for the machine's own. The program does not start with a lifetime

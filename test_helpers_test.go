@@ -7,7 +7,9 @@ package admiralty
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
@@ -15,6 +17,8 @@ import (
 	"errors"
 	"math/big"
 	"net/url"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -54,9 +58,14 @@ func testIdentity(t *testing.T) (DeviceIdentity, ed25519.PrivateKey) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return identityOf(t, libp2pPublic), private
+}
+
+func identityOf(t *testing.T, public libp2pcrypto.PubKey) DeviceIdentity {
+	t.Helper()
 	derived, err := hull.DerivePublicIdentity(
 		0x81000011,
-		libp2pPublic,
+		public,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -68,7 +77,32 @@ func testIdentity(t *testing.T) (DeviceIdentity, ed25519.PrivateKey) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return identity, private
+	return identity
+}
+
+// hsmMachine has keys of the same types as a machine with an HSM.
+func hsmMachine(t *testing.T) (DeviceIdentity, *softwareKeyManager) {
+	t.Helper()
+	_, private := testIdentity(t)
+	manager := newSoftwareKeyManager(t, private)
+	for role, curve := range map[armory.Role]elliptic.Curve{
+		armory.RoleDeviceRootCA:       elliptic.P521(),
+		armory.RoleDeviceIssuingCA:    elliptic.P384(),
+		armory.RoleDeviceIPNSIdentity: elliptic.P256(),
+	} {
+		key, err := ecdsa.GenerateKey(curve, rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		manager.keys[role] = key
+	}
+	public, err := libp2pcrypto.ECDSAPublicKeyFromPubKey(
+		manager.keys[armory.RoleDeviceIPNSIdentity].(*ecdsa.PrivateKey).PublicKey,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return identityOf(t, public), manager
 }
 
 func testTLSState(
@@ -297,6 +331,24 @@ func (m *softwareKeyManager) Metadata(
 		Purpose:      purpose,
 		PublicKeyDER: der,
 	}, nil
+}
+
+func (m *softwareKeyManager) SignHandshake(_ context.Context, transcriptHash []byte) ([]byte, error) {
+	return crypto.SignMessage(
+		m.keys[armory.RoleDeviceIPNSIdentity],
+		rand.Reader,
+		slices.Concat([]byte(strings.Repeat(" ", 64)+"TLS 1.3, server CertificateVerify\x00"), transcriptHash),
+		handshakeHash(m.keys[armory.RoleDeviceIPNSIdentity]),
+	)
+}
+
+// handshakeHash is SHA-256 for the P-256 key of a real machine. Ed25519 signs
+// the message itself.
+func handshakeHash(key crypto.Signer) crypto.Hash {
+	if _, ok := key.(ed25519.PrivateKey); ok {
+		return 0
+	}
+	return crypto.SHA256
 }
 
 func (m *softwareKeyManager) certificate(_ context.Context, role armory.Role) ([]byte, error) {

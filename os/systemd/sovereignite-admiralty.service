@@ -8,7 +8,11 @@ Requires=sovereignite-admiralty.socket
 [Service]
 ExecStart=/usr/bin/sovereignite-admiralty
 UMask=0077
-IPAddressDeny=any
+# The network reaches AdoptDevice on one TCP port, with an IPv6 socket that also
+# takes IPv4 connections. The kernel picks the port, and nobody knows the caller's
+# address before, so there is no IPAddressDeny= here.
+SocketBindDeny=any
+SocketBindAllow=ipv6:tcp
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectControlGroups=yes
@@ -16,6 +20,6 @@ ProtectHome=yes
 ProtectKernelModules=yes
 ProtectKernelTunables=yes
 ProtectSystem=strict
-RestrictAddressFamilies=AF_UNIX
+RestrictAddressFamilies=AF_UNIX AF_INET6
 RestrictSUIDSGID=yes
 LockPersonality=yes

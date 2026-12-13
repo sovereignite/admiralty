@@ -3,14 +3,16 @@
 // Copyright (C) 2026 Sovereignite contributors
 
 // Command admiralty answers the sovereignite.v1.Trust calls on the socket
-// systemd passes to it (sovereignite-admiralty.socket). It asks the Keys
-// service for keys and certificates and never opens the TPM.
+// systemd passes to it (sovereignite-admiralty.socket), and AdoptDevice alone on
+// a TCP port. It asks the Keys service for keys, certificates and signatures and
+// never opens the TPM.
 package main
 
 import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
 	"syscall"
@@ -45,13 +47,22 @@ func run(arguments []string) error {
 		return err
 	}
 	defer func() { _ = keys.Close() }()
+	trust := admiralty.NewTrustServerForSetup(
+		func(ctx context.Context, identity admiralty.DeviceIdentity) (*admiralty.Service, error) {
+			return openService(ctx, identity, armory.NewClient(keys), lifetimes)
+		},
+		listenForAdoption,
+	)
+	defer trust.Close()
 	return socket.Serve(ctx, func(server *grpc.Server) {
-		pb.RegisterTrustServer(server, admiralty.NewTrustServerForSetup(
-			func(ctx context.Context, identity admiralty.DeviceIdentity) (*admiralty.Service, error) {
-				return openService(ctx, identity, armory.NewClient(keys), lifetimes)
-			},
-		))
+		pb.RegisterTrustServer(server, trust)
 	})
+}
+
+// listenForAdoption listens on a port the kernel picks, with one IPv6 socket that
+// also takes IPv4 connections.
+func listenForAdoption() (net.Listener, error) {
+	return net.Listen("tcp", ":0")
 }
 
 // lifetimes are one year for the device root CA, 90 days for the issuing CA and

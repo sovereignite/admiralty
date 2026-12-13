@@ -58,11 +58,20 @@ func (k untouchedKeys) IssueCertificate(context.Context, armory.CertificateReque
 	return nil, errors.New("unexpected")
 }
 
+func (k untouchedKeys) SignHandshake(context.Context, []byte) ([]byte, error) {
+	k.t.Error("armory was asked for a signature")
+	return nil, errors.New("unexpected")
+}
+
 func createDeviceCA(ctx context.Context, t *testing.T, lifetimes admiralty.CertificateLifetimes) error {
 	t.Helper()
 	server := admiralty.NewTrustServerForSetup(
 		func(ctx context.Context, identity admiralty.DeviceIdentity) (*admiralty.Service, error) {
 			return openService(ctx, identity, untouchedKeys{t}, lifetimes)
+		},
+		func() (net.Listener, error) {
+			t.Error("a port was opened")
+			return nil, errors.New("unexpected")
 		},
 	)
 	_, err := server.CreateDeviceCA(ctx, &pb.CreateDeviceCARequest{
@@ -118,5 +127,25 @@ func TestSocketUnitAdmitsOnlyRoot(t *testing.T) {
 	}
 	if !slices.Equal(listens, []string{socket.Path("admiralty")}) || !slices.Equal(modes, []string{"0600"}) {
 		t.Fatalf("ListenStream = %v, SocketMode = %v", listens, modes)
+	}
+}
+
+func TestAdoptionListenerTakesIPv4AndIPv6OnOnePort(t *testing.T) {
+	listener, err := listenForAdoption()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	_, port, err := net.SplitHostPort(listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, address := range []string{"127.0.0.1", "::1"} {
+		connection, err := net.Dial("tcp", net.JoinHostPort(address, port))
+		if err != nil {
+			t.Errorf("connect to %s: %v", address, err)
+			continue
+		}
+		_ = connection.Close()
 	}
 }

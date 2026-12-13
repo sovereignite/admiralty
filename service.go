@@ -72,10 +72,11 @@ type Service struct {
 	mu        sync.Mutex
 	publishMu sync.Mutex
 	issueMu   sync.Mutex
-	// createMu guards lastCreated. created counts the answers of createDeviceCA.
-	createMu    sync.Mutex
-	created     atomic.Uint64
-	lastCreated DeviceCertificates
+	createMu  sync.Mutex
+	// created is the last answer of createDeviceCA.
+	created atomic.Pointer[DeviceCertificates]
+	// handshakes holds the turn of the one connection that armory signs.
+	handshakes chan struct{}
 
 	config   ServiceConfig
 	opened   bool
@@ -111,7 +112,7 @@ func NewService(config ServiceConfig) (*Service, error) {
 	if !isNil(config.KeyManager) {
 		config.KeyManager = namedKeyManager{config.KeyManager}
 	}
-	return &Service{config: config}, nil
+	return &Service{config: config, handshakes: make(chan struct{}, 1)}, nil
 }
 
 // Open loads and validates durable state. First open atomically binds the
@@ -685,8 +686,8 @@ func (s *Service) createDeviceCA(ctx context.Context) (DeviceCertificates, error
 	created := s.created.Load()
 	s.createMu.Lock()
 	defer s.createMu.Unlock()
-	if s.created.Load() != created {
-		return s.lastCreated, nil
+	if latest := s.created.Load(); latest != created {
+		return *latest, nil
 	}
 	root, err := s.InitializeLocalCA(ctx)
 	if err != nil {
@@ -700,9 +701,9 @@ func (s *Service) createDeviceCA(ctx context.Context) (DeviceCertificates, error
 	if err != nil {
 		return DeviceCertificates{}, fmt.Errorf("device certificate: %w", err)
 	}
-	s.lastCreated = DeviceCertificates{RootCA: root, IssuingCA: issuing, Device: device}
-	s.created.Add(1)
-	return s.lastCreated, nil
+	certificates := DeviceCertificates{RootCA: root, IssuingCA: issuing, Device: device}
+	s.created.Store(&certificates)
+	return certificates, nil
 }
 
 // Federate creates exactly one directed local-to-remote hub/spoke edge and a

@@ -9,9 +9,11 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"net"
 	"sync"
 	"time"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/peer"
@@ -25,14 +27,18 @@ import (
 // TrustServer implements the sovereignite.v1.Trust gRPC service by delegating
 // to the trust domain Service. CreateDeviceCA is for the setup process on this
 // machine. Every other RPC extracts the mTLS peer from the gRPC transport
-// credentials and forwards it to the domain layer.
+// credentials and forwards it to the domain layer. AdoptDevice alone is also
+// reachable over the network, after the first CreateDeviceCA call.
 type TrustServer struct {
 	pb.UnimplementedTrustServer
 
-	open func(context.Context, DeviceIdentity) (*Service, error)
+	open   func(context.Context, DeviceIdentity) (*Service, error)
+	listen func() (net.Listener, error)
 
-	mu      sync.Mutex
-	service *Service
+	mu           sync.Mutex
+	service      *Service
+	adoption     *grpc.Server
+	adoptionPort uint32
 }
 
 // NewTrustServer wraps a pre-configured trust Service for gRPC exposure.
@@ -41,15 +47,18 @@ func NewTrustServer(svc *Service) *TrustServer {
 }
 
 // NewTrustServerForSetup returns a server that opens the trust service for the
-// identity in the first CreateDeviceCA call.
+// identity in the first CreateDeviceCA call, and then the TCP listener on which
+// the network reaches AdoptDevice.
 func NewTrustServerForSetup(
 	open func(context.Context, DeviceIdentity) (*Service, error),
+	listen func() (net.Listener, error),
 ) *TrustServer {
-	return &TrustServer{open: open}
+	return &TrustServer{open: open, listen: listen}
 }
 
 // CreateDeviceCA returns the device root CA, the issuing CA below it and the
-// machine's own certificate, and creates the ones that do not exist.
+// machine's own certificate, and creates the ones that do not exist. It also
+// returns the port of AdoptDevice.
 func (s *TrustServer) CreateDeviceCA(
 	ctx context.Context,
 	req *pb.CreateDeviceCARequest,
@@ -66,6 +75,10 @@ func (s *TrustServer) CreateDeviceCA(
 	if err != nil {
 		return nil, translateError(err)
 	}
+	port, err := s.serveAdoption(service)
+	if err != nil {
+		return nil, translateError(err)
+	}
 	relationships, err := service.GetTrustRelationships()
 	if err != nil {
 		return nil, translateError(err)
@@ -78,6 +91,7 @@ func (s *TrustServer) CreateDeviceCA(
 		CaCertificateDer:        certificates.RootCA,
 		DeviceCertificateDer:    certificates.Device,
 		AdoptionState:           adoptionState,
+		AdoptionPort:            port,
 		IssuingCaCertificateDer: certificates.IssuingCA,
 	}, nil
 }

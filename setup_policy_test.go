@@ -8,8 +8,6 @@ import (
 	"bytes"
 	"context"
 	"crypto"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -123,6 +121,11 @@ func (m untouchedKeyManager) Metadata(context.Context, armory.Role) (armory.KeyM
 	return armory.KeyMetadata{}, errors.New("unexpected")
 }
 
+func (m untouchedKeyManager) SignHandshake(context.Context, []byte) ([]byte, error) {
+	m.t.Error("the key manager was asked for a signature")
+	return nil, errors.New("unexpected")
+}
+
 func (m untouchedKeyManager) IssueCertificate(
 	context.Context,
 	armory.CertificateRequest,
@@ -182,11 +185,13 @@ func setupService(manager CertificateKeyManager) func(context.Context, DeviceIde
 // startTrust serves one fresh trust service, as after a start of the machine.
 func startTrust(t *testing.T, manager CertificateKeyManager, listener net.Listener) pb.TrustClient {
 	t.Helper()
+	trust := NewTrustServerForSetup(setupService(manager), listenOnLoopback)
+	t.Cleanup(trust.Close)
 	ctx, cancel := context.WithCancel(context.Background())
 	served := make(chan error, 1)
 	go func() {
 		served <- socket.ServeListener(ctx, listener, func(server *grpc.Server) {
-			pb.RegisterTrustServer(server, NewTrustServerForSetup(setupService(manager)))
+			pb.RegisterTrustServer(server, trust)
 		})
 	}()
 	target := "passthrough:///" + listener.Addr().String()
@@ -223,19 +228,7 @@ func unixListener(t *testing.T) net.Listener {
 }
 
 func TestCreateDeviceCAOverTheLocalSocketAfterEveryStart(t *testing.T) {
-	local, localPrivate := testIdentity(t)
-	manager := newSoftwareKeyManager(t, localPrivate)
-	// The key types of the HSM.
-	for role, curve := range map[armory.Role]elliptic.Curve{
-		armory.RoleDeviceRootCA:    elliptic.P521(),
-		armory.RoleDeviceIssuingCA: elliptic.P384(),
-	} {
-		key, err := ecdsa.GenerateKey(curve, rand.Reader)
-		if err != nil {
-			t.Fatal(err)
-		}
-		manager.keys[role] = key
-	}
+	local, manager := hsmMachine(t)
 	request := &pb.CreateDeviceCARequest{IpnsName: local.CanonicalIPNS, PeerId: local.PeerID}
 
 	var first *pb.CreateDeviceCAResponse
