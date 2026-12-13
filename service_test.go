@@ -15,7 +15,6 @@ import (
 	"errors"
 	"math/big"
 	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1380,7 +1379,7 @@ func TestConcurrentRevokeAndAdoptConflict(t *testing.T) {
 }
 
 // An identity is new when the key hardware was erased.
-func TestANewIdentityGetsANewRecordUnlessTheMachineHasAnOwner(t *testing.T) {
+func TestANewIdentityGetsANewRecordWithTheOwner(t *testing.T) {
 	t.Parallel()
 
 	first, firstPrivate := testIdentity(t)
@@ -1416,30 +1415,24 @@ func TestANewIdentityGetsANewRecordUnlessTheMachineHasAnOwner(t *testing.T) {
 		t.Errorf("the revision went from %d to %d", before.Revision, after.Revision)
 	}
 
-	if _, err := service.AdoptDevice(
+	relationship, err := service.AdoptDevice(
 		t.Context(),
 		testTLSState(t, owner, ownerPrivate),
 		second.PeerID,
-	); err != nil {
-		t.Fatal(err)
-	}
-	again, err := NewService(ServiceConfig{
-		Identity:             first,
-		Store:                store,
-		MaximumGrantLifetime: time.Hour,
-	})
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := again.Open(t.Context()); err == nil || !strings.Contains(err.Error(), second.PeerID) {
-		t.Errorf("Open() for another identity of an adopted machine = %v", err)
-	}
+	third, _ := testIdentity(t)
+	newTestServiceOnStore(t, third, store, nil, policy, nil)
 	kept, err := store.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ownerIn(kept) != owner.SPIFFEID {
-		t.Errorf("the owner is %q, want %s", ownerIn(kept), owner.SPIFFEID)
+	relationship.TargetPeerID = third.PeerID
+	if kept.Identity != third || len(kept.Relationships) != 1 ||
+		kept.Relationships[relationship.ID] != relationship {
+		t.Errorf("the record of the adopted machine's new identity is %+v", kept)
 	}
 }
 

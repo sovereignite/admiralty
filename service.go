@@ -120,8 +120,9 @@ func NewService(config ServiceConfig) (*Service, error) {
 // random: the CA key outlives the state, so counting from one again would give
 // two certificates of the same CA one serial.
 //
-// A record of another identity is from before the key hardware was erased. It is
-// replaced, unless somebody has adopted that identity.
+// A record of another identity is from before the machine got new keys. It is
+// replaced, and only the relationships that are not revoked stay: the owner keeps
+// the machine, but the old certificates belong to the old keys.
 func (s *Service) Open(ctx context.Context) error {
 	if ctx == nil {
 		return errors.New("trust open context is required")
@@ -165,16 +166,17 @@ func (s *Service) Open(ctx context.Context) error {
 			}
 			snapshot = next
 		} else if snapshot.Identity != s.config.Identity {
-			if hasRelationship(snapshot) {
-				return fmt.Errorf(
-					"the record is that of %s, which somebody has adopted",
-					snapshot.Identity.PeerID,
-				)
-			}
 			next := emptySnapshot()
 			next.Identity = s.config.Identity
 			next.Revision = snapshot.Revision + 1
 			next.NextSerial = randomFirstSerial()
+			for id, relationship := range snapshot.Relationships {
+				if relationship.Phase == RelationshipPhaseRevoked {
+					continue
+				}
+				relationship.TargetPeerID = next.Identity.PeerID
+				next.Relationships[id] = relationship
+			}
 			if err := s.config.Store.Commit(snapshot.Revision, next); err != nil {
 				if !errors.Is(err, ErrRevisionConflict) {
 					return fmt.Errorf("start the record of a new identity: %w", err)
@@ -1553,15 +1555,6 @@ func ownerState(
 		}
 	}
 	return active, authorized
-}
-
-func hasRelationship(snapshot Snapshot) bool {
-	for _, relationship := range snapshot.Relationships {
-		if relationship.Phase != RelationshipPhaseRevoked {
-			return true
-		}
-	}
-	return false
 }
 
 // ownerIn returns the SPIFFE ID of the machine's owner, or "" if it has none.

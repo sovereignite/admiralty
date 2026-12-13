@@ -61,10 +61,10 @@ machine that was off for longer than a CA certificate's life renews it with the 
 call.
 
 `/var/lib/sovereignite/admiralty/trust.json` is the program's own record, with the
-machine's owner and the mesh CA's certificate. No other service reads it. A record
-without an owner is replaced when the machine gets a new identity; one with an owner
-is not, and `CreateDeviceCA` returns an error. `armory` keeps the certificates of the
-root and the issuing CA and returns them after every start.
+machine's owner and the mesh CA's certificate. No other service reads it. When the
+machine gets new keys and with them a new identity, the next `CreateDeviceCA` starts a
+new record. The owner stays, the old certificates do not. `armory` keeps the
+certificates of the root and the issuing CA and returns them after every start.
 
 Sibling modules
 [`github.com/sovereignite/armory`](https://github.com/sovereignite/armory),

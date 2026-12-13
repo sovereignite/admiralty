@@ -288,14 +288,24 @@ func TestCreateDeviceCAAfterTheKeyHardwareWasErased(t *testing.T) {
 		t.Errorf("AdoptDevice() with the new identity = %v", err)
 	}
 
-	// With an owner the record stays.
+	// The owner stays when the keys are erased again.
 	another, keys := hsmMachine(t)
 	machine.keys.keys, machine.keys.kept = keys.keys, keys.kept
-	if _, err := machine.setup.CreateDeviceCA(t.Context(), deviceCARequest(another)); err == nil {
-		t.Error("CreateDeviceCA() replaced the record of an adopted machine")
+	machine.identity = another
+	created = machine.createDeviceCA(t)
+	root, err = x509.ParseCertificate(created.GetCaCertificateDer())
+	if err != nil || root.Subject.CommonName != another.TrustDomain {
+		t.Errorf("the root of the adopted machine's new identity is %v, %v", root, err)
 	}
 	if got := ownerOf(t, machine.setup); got != owner.SPIFFEID {
 		t.Errorf("the owner is %q, want %q", got, owner.SPIFFEID)
+	}
+	restarted := openMachine(t, another, machine.keys, NewTrustServerForSetup(machine.server.config))
+	if got := ownerOf(t, restarted.setup); got != owner.SPIFFEID {
+		t.Errorf("the owner after a restart is %q, want %q", got, owner.SPIFFEID)
+	}
+	if state := restarted.createDeviceCA(t).GetAdoptionState(); state != pb.AdoptionState_ADOPTION_STATE_ADOPTED {
+		t.Errorf("the state after a restart is %v", state)
 	}
 }
 
