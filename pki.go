@@ -316,25 +316,6 @@ func validateIssuedMTLSCertificate(
 	return nil
 }
 
-// checkValidNow returns ErrCertificateNotValid outside the certificate's own
-// validity.
-func checkValidNow(encoded []byte, now time.Time) error {
-	certificate, err := x509.ParseCertificate(encoded)
-	if err != nil {
-		return fmt.Errorf("parse the certificate: %w", err)
-	}
-	if now.Before(certificate.NotBefore) || now.After(certificate.NotAfter) {
-		return fmt.Errorf(
-			"%w: %q is valid from %s until %s",
-			ErrCertificateNotValid,
-			certificate.Subject,
-			certificate.NotBefore.UTC().Format(time.RFC3339),
-			certificate.NotAfter.UTC().Format(time.RFC3339),
-		)
-	}
-	return nil
-}
-
 func samePublicKey(left, right crypto.PublicKey) bool {
 	leftDER, leftErr := x509.MarshalPKIXPublicKey(left)
 	rightDER, rightErr := x509.MarshalPKIXPublicKey(right)

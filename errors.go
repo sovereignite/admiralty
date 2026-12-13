@@ -13,9 +13,6 @@ var (
 	// ErrCertificateLifetimeUnset means no lifetime is configured for the
 	// certificates it names.
 	ErrCertificateLifetimeUnset = errors.New("certificate lifetime is not set")
-	// ErrCertificateNotValid means a CA certificate has expired or is not valid
-	// yet. The key manager signs no other one for the same key.
-	ErrCertificateNotValid = errors.New("certificate is not valid now")
 	// ErrPublicationUnavailable means no public-only publication boundary was
 	// injected.
 	ErrPublicationUnavailable = errors.New("public trust-state publisher is unavailable")

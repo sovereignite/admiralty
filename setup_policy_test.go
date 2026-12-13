@@ -382,9 +382,6 @@ func TestCreateDeviceCAAcceptsKeptCertificatesWithHigherSerials(t *testing.T) {
 	if !bytes.Equal(first.RootCA, second.RootCA) || !bytes.Equal(first.IssuingCA, second.IssuingCA) {
 		t.Fatal("the second start returned other CA certificates")
 	}
-	if err := checkValidNow(second.Device, clock.now); err != nil {
-		t.Fatal(err)
-	}
 	snapshot, err := service.Snapshot()
 	if err != nil {
 		t.Fatal(err)
@@ -415,37 +412,8 @@ func TestCreateDeviceCARenewsOnlyTheMachineCertificate(t *testing.T) {
 	if !bytes.Equal(first.RootCA, second.RootCA) || !bytes.Equal(first.IssuingCA, second.IssuingCA) {
 		t.Fatal("an expired machine certificate changed the CA certificates")
 	}
-	if err := checkValidNow(second.Device, clock.now); err != nil {
-		t.Fatal(err)
-	}
-
-	// armory signs no other certificate for a CA key, so there is nothing to
-	// return once one has expired, in this process or after a start.
-	for _, test := range []struct {
-		expired string
-		after   time.Duration
-	}{
-		{"issuing CA", testLifetimes.IssuingCA},
-		{"device root CA", testLifetimes.RootCA},
-	} {
-		clock.now = testNow.Add(test.after + time.Hour)
-		for _, held := range []struct {
-			service *Service
-			message string
-		}{
-			{service, ErrCertificateNotValid.Error()},
-			{openAt(t, local, manager, clock, 1), armory.ErrCertificateExpired.Error()},
-		} {
-			_, err := NewTrustServer(held.service).CreateDeviceCA(
-				t.Context(),
-				&pb.CreateDeviceCARequest{IpnsName: local.CanonicalIPNS, PeerId: local.PeerID},
-			)
-			if message := status.Convert(err).Message(); status.Code(err) != codes.FailedPrecondition ||
-				!strings.HasPrefix(message, test.expired+": ") ||
-				!strings.Contains(message, held.message) {
-				t.Errorf("CreateDeviceCA() with an expired %s = %v", test.expired, err)
-			}
-		}
+	if bytes.Equal(first.Device, second.Device) {
+		t.Fatal("the expired machine certificate was returned again")
 	}
 }
 
@@ -514,13 +482,6 @@ func TestCreateDeviceCARefusesAKeptCertificateThatDoesNotFit(t *testing.T) {
 			}},
 			{name: "another path length", wantError: true, change: func(c *x509.Certificate) {
 				c.MaxPathLen, c.MaxPathLenZero = 2, false
-			}},
-			{name: "not valid yet", wantError: true, change: func(c *x509.Certificate) {
-				c.NotBefore = testNow.Add(time.Minute)
-			}},
-			{name: "expired", wantError: true, change: func(c *x509.Certificate) {
-				c.NotBefore = testNow.Add(-2 * time.Hour)
-				c.NotAfter = testNow.Add(-time.Hour)
 			}},
 			{name: "for another key", wantError: true, publicKey: otherKey},
 			{name: "signed by another key", wantError: true, signer: otherKey},

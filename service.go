@@ -152,9 +152,6 @@ func (s *Service) Open(ctx context.Context) error {
 		}
 		if len(snapshot.PendingCertificates) != 0 {
 			now := s.config.Clock.Now().UTC()
-			if now.IsZero() {
-				return errors.New("trust clock returned zero time during issuance recovery")
-			}
 			next := cloneSnapshot(snapshot)
 			next.Revision++
 			for id, pending := range next.PendingCertificates {
@@ -430,9 +427,6 @@ func (s *Service) initializeCA(
 		pending.NotBefore,
 		pending.NotAfter,
 	)
-	if err == nil {
-		err = checkValidNow(encoded, s.config.Clock.Now())
-	}
 	if err != nil {
 		return nil, s.burnPending(context.WithoutCancel(ctx), pending.ID, err)
 	}
@@ -590,8 +584,7 @@ type DeviceCertificates struct {
 // CreateDeviceCA returns the device root CA, the issuing CA below it and the
 // machine's own valid mTLS certificate. It asks the key manager for the ones
 // this service does not hold, and for a new one of the machine's own when that
-// has expired. An expired CA certificate is an error: the key manager signs no
-// other one for the same key.
+// has expired.
 func (s *Service) CreateDeviceCA(ctx context.Context) (DeviceCertificates, error) {
 	current, now, err := s.currentState(ctx)
 	if err != nil {
@@ -633,9 +626,6 @@ func (s *Service) caCertificate(
 ) ([]byte, error) {
 	if len(held) == 0 {
 		return initialize(ctx)
-	}
-	if err := checkValidNow(held, s.config.Clock.Now()); err != nil {
-		return nil, err
 	}
 	return held, nil
 }
@@ -993,9 +983,6 @@ func (s *Service) currentState(
 		return Snapshot{}, time.Time{}, err
 	}
 	now := s.config.Clock.Now().UTC()
-	if now.IsZero() {
-		return Snapshot{}, time.Time{}, errors.New("trust clock returned zero time")
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.opened {

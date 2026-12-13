@@ -300,8 +300,7 @@ func translateError(err error) error {
 	case errors.Is(err, ErrReplay):
 		return status.Error(codes.AlreadyExists, err.Error())
 	case errors.Is(err, ErrStaleGeneration),
-		errors.Is(err, ErrCertificateLifetimeUnset),
-		errors.Is(err, ErrCertificateNotValid):
+		errors.Is(err, ErrCertificateLifetimeUnset):
 		return status.Error(codes.FailedPrecondition, err.Error())
 	case errors.Is(err, ErrPublicationUnavailable),
 		errors.Is(err, ErrPublicationSchemaUnavailable):

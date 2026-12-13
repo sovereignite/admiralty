@@ -27,9 +27,7 @@ missing ones, before it asks `armory` for anything.
 
 The program writes no files: its record lives as long as the process. `armory`
 keeps the two CA certificates and returns them after every start; only the
-machine's own certificate is new then, and after it has expired. `armory` signs
-no second certificate for a CA key, so once a CA certificate has expired
-`CreateDeviceCA` returns an error.
+machine's own certificate is new then, and after it has expired.
 
 Sibling modules
 [`github.com/sovereignite/armory`](https://github.com/sovereignite/armory),
