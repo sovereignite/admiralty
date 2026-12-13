@@ -19,13 +19,17 @@ certificate trusts the root and needs the issuing CA's certificate with it. The
 program asks the `armory` service for keys and certificates over its socket and
 never opens the TPM or HSM.
 
-`SetupPolicy` authorizes `CreateDeviceCA` and nothing else, for a caller on that
-socket; the socket unit admits root alone. Every call is authorized before it
-gets an answer. The IPNS name and peer ID must be those of `armory`'s identity
+`SetupPolicy` authorizes `CreateDeviceCA` for a caller on that socket, which the
+socket unit gives to root alone, and `AdoptDevice` for the user's application. Every
+other operation is refused. Every call is authorized before it gets an answer. The IPNS name and peer ID must be those of `armory`'s identity
 key, because `armory` keeps the first root certificate with the name it has. An
 error of `armory` has the code `Internal` and starts with `armory:` and the code
-`armory` answered with. The other calls need a client certificate of an adopted
-device, and `SetupPolicy` refuses them.
+`armory` answered with.
+
+`AdoptDevice` makes the user's application the owner of a machine that has none.
+The owner is the application's key: it gets the same answer again, also with a
+renewed certificate, and everybody else is refused. While the machine has no owner,
+only the network of its network card may call.
 
 `GetOwner` returns the SPIFFE ID of the machine's owner. It reads `admiralty`'s own
 record and asks nobody, so it also answers before the machine has a name and while
@@ -51,8 +55,11 @@ the one it keeps and the root key signs nothing. Because the keys and names stay
 a certificate signed before a renewal is also valid under the renewed CA. A machine
 that was off for longer than a CA certificate's life renews it with the next call.
 
-The program writes no files: its record lives as long as the process. `armory`
-keeps the two CA certificates and returns them after every start.
+`/var/lib/sovereignite/admiralty/trust.json` is the program's own record, with the
+machine's owner. No other service reads it. A record without an owner is replaced
+when the machine gets a new identity; one with an owner is not, and `CreateDeviceCA`
+returns an error. `armory` keeps the two CA certificates and returns them after every
+start.
 
 Sibling modules
 [`github.com/sovereignite/armory`](https://github.com/sovereignite/armory),

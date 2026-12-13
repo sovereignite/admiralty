@@ -50,7 +50,6 @@ func TestSetupPolicyAuthorizesOnlyTheSetupOperationsOnTheLocalSocket(t *testing.
 	local := callerContext(&net.UnixAddr{Net: "unix"})
 	remote := callerContext(&net.TCPAddr{IP: net.IPv6loopback, Port: 1})
 	for _, operation := range []Operation{
-		OperationAdopt,
 		OperationRevokeRelationship,
 		OperationInitializeCA,
 		OperationInitializeIssuingCA,
@@ -78,6 +77,32 @@ func TestSetupPolicyAuthorizesOnlyTheSetupOperationsOnTheLocalSocket(t *testing.
 				t.Errorf("%s %s = %v, want %v", operation, name, err, want)
 			}
 		}
+	}
+}
+
+// The port of signal/network has checked the application's connection.
+func TestSetupPolicyMakesAnApplicationTheOwner(t *testing.T) {
+	t.Parallel()
+
+	application, key := testIdentity(t)
+	peer, err := VerifyMutualTLSPeer(testTLSState(t, application, key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, err := testSetupPolicy.Authorize(
+		t.Context(),
+		AuthorizationIntent{Operation: OperationAdopt, Peer: peer, CurrentRevision: 7},
+	)
+	if err != nil || grant.ExpectedRevision != 7 ||
+		grant.OwnershipRole != OwnershipRoleOwner ||
+		grant.RelationshipPhase != RelationshipPhaseAuthorized {
+		t.Errorf("Authorize() = %+v, %v", grant, err)
+	}
+	if _, err := testSetupPolicy.Authorize(
+		callerContext(&net.UnixAddr{Net: "unix"}),
+		AuthorizationIntent{Operation: OperationAdopt},
+	); !errors.Is(err, ErrNotAuthorized) {
+		t.Errorf("Authorize() without an application = %v", err)
 	}
 }
 

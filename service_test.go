@@ -414,6 +414,66 @@ func TestFailedTPMIssuanceBurnsDurablyReservedSerial(t *testing.T) {
 	}
 }
 
+// The record outlives every start, so it must not fill up.
+func TestBurnedSerialsDoNotFillTheRecord(t *testing.T) {
+	t.Parallel()
+
+	local, localPrivate := testIdentity(t)
+	store := NewMemoryStore()
+	snapshot := emptySnapshot()
+	snapshot.Identity = local
+	snapshot.Revision = 1
+	snapshot.NextSerial = maximumCertificates + 1
+	for serial := range maximumCertificates {
+		snapshot.BurnedSerials[strconv.Itoa(serial+1)] = testNow.Add(time.Duration(serial-maximumCertificates) * time.Hour)
+	}
+	if err := store.Commit(0, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	manager := newSoftwareKeyManager(t, localPrivate)
+	manager.issueErr = errors.New("armory does not answer")
+	config := setupConfig(manager)
+	config.Identity = local
+	config.Store = store
+	config.Clock = fixedClock{now: testNow}
+	config.Policy = AuthorizationPolicyFunc(func(
+		_ context.Context,
+		intent AuthorizationIntent,
+	) (AuthorizationGrant, error) {
+		grant := grantFor(intent, rand.Text())
+		grant.ExpiresAt = testNow.Add(time.Minute)
+		return grant, nil
+	})
+	service, err := NewService(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Open(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if _, err := service.CreateDeviceCA(t.Context()); !errors.Is(err, manager.issueErr) {
+			t.Fatalf("CreateDeviceCA() = %v", err)
+		}
+	}
+	manager.issueErr = nil
+	if _, err := service.CreateDeviceCA(t.Context()); err != nil {
+		t.Fatalf("CreateDeviceCA() after the errors = %v", err)
+	}
+	snapshot, err = store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.BurnedSerials) != maximumCertificates {
+		t.Errorf("%d burned serials", len(snapshot.BurnedSerials))
+	}
+	for serial, want := range map[int]bool{1: false, 2: false, 3: false, 4: true, maximumCertificates + 3: true} {
+		if _, kept := snapshot.BurnedSerials[strconv.Itoa(serial)]; kept != want {
+			t.Errorf("serial %d is in the record: %v, want %v", serial, kept, want)
+		}
+	}
+}
+
 func TestOpenPublishesCrashRecoveredPendingSerialAsUncertain(t *testing.T) {
 	t.Parallel()
 
@@ -938,7 +998,7 @@ func TestStaleGenerationRejection(t *testing.T) {
 	}
 }
 
-func TestAdoptDeviceRejectsReplayedAdoptionRequest(t *testing.T) {
+func TestTheOwnerGetsTheSameRelationshipAgain(t *testing.T) {
 	t.Parallel()
 
 	local, _ := testIdentity(t)
@@ -947,26 +1007,32 @@ func TestAdoptDeviceRejectsReplayedAdoptionRequest(t *testing.T) {
 		_ context.Context,
 		intent AuthorizationIntent,
 	) (AuthorizationGrant, error) {
-		grant := grantFor(intent, "replay_adopt_00001")
+		grant := grantFor(intent, "replay_adoption_00001")
 		grant.OwnershipRole = OwnershipRoleOwner
 		grant.RelationshipPhase = RelationshipPhaseAuthorized
 		return grant, nil
 	})
-	service, _, _, _ := newTestService(t, local, nil, policy, nil)
-	state := testTLSState(t, remote, remotePrivate)
-	if _, err := service.AdoptDevice(
-		context.Background(),
-		state,
-		local.PeerID,
-	); err != nil {
+	service, store, _, _ := newTestService(t, local, nil, policy, nil)
+	var first RelationshipRecord
+	for range 2 {
+		// Every state has a new certificate for the same key.
+		relationship, err := service.AdoptDevice(t.Context(), testTLSState(t, remote, remotePrivate), local.PeerID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if first.ID == "" {
+			first = relationship
+		}
+		if relationship != first {
+			t.Errorf("the relationship is %+v, want %+v", relationship, first)
+		}
+	}
+	snapshot, err := store.Load()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.AdoptDevice(
-		context.Background(),
-		state,
-		local.PeerID,
-	); !errors.Is(err, ErrReplay) {
-		t.Fatalf("replayed adoption error = %v, want %v", err, ErrReplay)
+	if len(snapshot.Relationships) != 1 || snapshot.Revision != 2 {
+		t.Errorf("%d relationships at revision %d", len(snapshot.Relationships), snapshot.Revision)
 	}
 }
 

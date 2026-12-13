@@ -6,7 +6,6 @@ package admiralty
 
 import (
 	"context"
-	"net"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -19,9 +18,10 @@ import (
 
 // NewPort returns the TCP port on which the user's application reaches AdoptDevice
 // and no other call. A connection gets the certificates of the last CreateDeviceCA
-// call, and fails before the first one. listen is nil outside of tests.
-func (s *TrustServer) NewPort(listen func() (net.Listener, error)) (*network.Port, error) {
-	return network.NewPort(network.Config{
+// call, and fails before the first one. change is for tests, which call over the
+// loopback interface.
+func (s *TrustServer) NewPort(change ...func(*network.Config)) (*network.Port, error) {
+	config := network.Config{
 		Service:  "admiralty",
 		Register: func(server *grpc.Server) { pb.RegisterTrustServer(server, s) },
 		Calls:    []string{pb.Trust_AdoptDevice_FullMethodName},
@@ -29,9 +29,12 @@ func (s *TrustServer) NewPort(listen func() (net.Listener, error)) (*network.Por
 			func(context.Context) ([][]byte, error) { return s.machineCertificate() },
 			s.signHandshake,
 		),
-		Owner:  func(context.Context) (string, error) { return s.owner() },
-		Listen: listen,
-	})
+		Owner: func(context.Context) (string, error) { return s.owner() },
+	}
+	for _, change := range change {
+		change(&config)
+	}
+	return network.NewPort(config)
 }
 
 // GetMachineCertificate returns the machine's own certificate of the last

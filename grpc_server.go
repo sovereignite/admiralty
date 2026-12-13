@@ -127,8 +127,8 @@ func (s *TrustServer) opened() (*Service, error) {
 	return s.service, nil
 }
 
-// AdoptDevice accepts an mTLS-authenticated adoption request and creates or
-// transitions a trust relationship.
+// AdoptDevice makes the application the owner of a machine that has none. The owner
+// gets the same answer again, and everybody else is refused.
 func (s *TrustServer) AdoptDevice(
 	ctx context.Context,
 	req *pb.AdoptDeviceRequest,
@@ -147,6 +147,13 @@ func (s *TrustServer) AdoptDevice(
 	service, err := s.opened()
 	if err != nil {
 		return nil, err
+	}
+	if peerID != service.config.Identity.PeerID {
+		return nil, status.Errorf(
+			codes.InvalidArgument,
+			"this machine is %s",
+			service.config.Identity.PeerID,
+		)
 	}
 	record, err := service.AdoptDevice(ctx, state, peerID)
 	if err != nil {

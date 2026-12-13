@@ -69,7 +69,7 @@ func (k untouchedKeys) SignHandshake(context.Context, []byte) ([]byte, error) {
 
 func createDeviceCA(ctx context.Context, t *testing.T, lifetimes admiralty.CertificateLifetimes) error {
 	t.Helper()
-	server := admiralty.NewTrustServerForSetup(configuration(untouchedKeys{t}, lifetimes))
+	server := admiralty.NewTrustServerForSetup(configuration(admiralty.NewMemoryStore(), untouchedKeys{t}, lifetimes))
 	_, err := server.CreateDeviceCA(ctx, &pb.CreateDeviceCARequest{
 		IpnsName: galley.CanonicalTestVectorIPNS,
 		PeerId:   galley.CanonicalTestVectorPeerID,
@@ -126,6 +126,21 @@ func TestSocketUnitAdmitsOnlyRoot(t *testing.T) {
 	}
 }
 
+// The record has to survive a restart, so systemd has to keep its folder.
+func TestServiceUnitKeepsTheRecord(t *testing.T) {
+	unit, err := os.ReadFile("../../os/systemd/sovereignite-admiralty.service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(unit), "\n")
+	folder := strings.TrimPrefix(filepath.Dir(recordPath), "/var/lib/")
+	for _, want := range []string{"StateDirectory=" + folder, "StateDirectoryMode=0700"} {
+		if !slices.Contains(lines, want) {
+			t.Errorf("the unit has no %s", want)
+		}
+	}
+}
+
 // The port takes IPv4 and IPv6 connections until the program ends.
 func TestTheNetworkPortOpensOnceAndClosesAtTheEnd(t *testing.T) {
 	directory, err := os.MkdirTemp("", "a")
@@ -141,7 +156,7 @@ func TestTheNetworkPortOpensOnceAndClosesAtTheEnd(t *testing.T) {
 	ctx, stop := context.WithCancel(t.Context())
 	ended := make(chan error, 1)
 	go func() {
-		ended <- serve(ctx, configuration(untouchedKeys{t}, lifetimes),
+		ended <- serve(ctx, configuration(admiralty.NewMemoryStore(), untouchedKeys{t}, lifetimes),
 			func(ctx context.Context, register func(*grpc.Server)) error {
 				return socket.ServeListener(ctx, listener, register)
 			},

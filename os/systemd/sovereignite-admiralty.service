@@ -8,10 +8,14 @@ Requires=sovereignite-admiralty.socket
 [Service]
 ExecStart=/usr/bin/sovereignite-admiralty
 UMask=0077
+# admiralty's own record, with the machine's owner. No other service reads it.
+StateDirectory=sovereignite/admiralty
+StateDirectoryMode=0700
 # The network reaches AdoptDevice on one TCP port, with an IPv6 socket that also
 # takes IPv4 connections. The kernel picks the port, and nobody knows the caller's
 # address before, so there is no IPAddressDeny= here. AF_NETLINK is for the list of
-# the machine's networks: without an owner only they may call.
+# the machine's interfaces: without an owner, only the network of the network card
+# may call.
 SocketBindDeny=any
 SocketBindAllow=ipv6:tcp
 NoNewPrivileges=yes

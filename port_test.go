@@ -6,27 +6,31 @@ package admiralty
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"net"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
 
+	"github.com/sovereignite/armory"
+	"github.com/sovereignite/signal/network/networktest"
 	pb "github.com/sovereignite/signal/v1"
 )
-
-func listenOnLoopback() (net.Listener, error) { return net.Listen("tcp", "127.0.0.1:0") }
 
 // networkMachine is a machine with an open port.
 type networkMachine struct {
@@ -51,7 +55,7 @@ func openMachine(
 	server *TrustServer,
 ) *networkMachine {
 	t.Helper()
-	port, err := server.NewPort(listenOnLoopback)
+	port, err := server.NewPort(networktest.OnLoopback)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,10 +134,7 @@ func TestTheNetworkReachesOnlyAdoptDevice(t *testing.T) {
 	application, key := testIdentity(t)
 	client := machine.dial(t, application, key)
 
-	// No policy for adoption is set, and that is AdoptDevice's own answer.
-	_, err := machine.adopt(t, client)
-	if status.Code(err) != codes.PermissionDenied ||
-		!strings.Contains(err.Error(), ErrAuthorizationUnavailable.Error()) {
+	if _, err := machine.adopt(t, client); err != nil {
 		t.Errorf("AdoptDevice() over the network = %v", err)
 	}
 
@@ -189,8 +190,8 @@ func TestThePortHasTheMachinesNewestCertificate(t *testing.T) {
 	chain := func(client pb.TrustClient) [][]byte {
 		t.Helper()
 		var server peer.Peer
-		if _, err := machine.adopt(t, client, grpc.Peer(&server)); status.Code(err) != codes.PermissionDenied {
-			t.Fatalf("AdoptDevice() = %v", err)
+		if _, err := machine.adopt(t, client, grpc.Peer(&server)); err != nil {
+			t.Fatal(err)
 		}
 		var shown [][]byte
 		for _, certificate := range server.AuthInfo.(credentials.TLSInfo).State.PeerCertificates {
@@ -218,6 +219,150 @@ func TestThePortHasTheMachinesNewestCertificate(t *testing.T) {
 		if _, err := x509.ParseCertificate(certificate); err != nil {
 			t.Error(err)
 		}
+	}
+}
+
+func fileStore(t *testing.T, folder string) *FileStore {
+	t.Helper()
+	store, err := NewFileStore(filepath.Join(folder, "trust.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
+func ownerOf(t *testing.T, client pb.TrustClient) string {
+	t.Helper()
+	answer, err := client.GetOwner(t.Context(), &emptypb.Empty{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return answer.GetOwnerSpiffeId()
+}
+
+func TestAnApplicationAdoptsTheMachine(t *testing.T) {
+	folder := filepath.Join(t.TempDir(), "admiralty")
+	identity, keys := hsmMachine(t)
+	config := setupConfig(keys)
+	config.Store = fileStore(t, folder)
+	machine := openMachine(t, identity, keys, NewTrustServerForSetup(config))
+	if owner := ownerOf(t, machine.setup); owner != "" {
+		t.Errorf("the owner before the first call is %q", owner)
+	}
+	if created := machine.createDeviceCA(t); created.GetAdoptionState() != pb.AdoptionState_ADOPTION_STATE_UNADOPTED {
+		t.Errorf("the state before the adoption is %v", created.GetAdoptionState())
+	}
+
+	owner, ownerKey := testIdentity(t)
+	stranger, strangerKey := testIdentity(t)
+	ownerClient, strangerClient := machine.dial(t, owner, ownerKey), machine.dial(t, stranger, strangerKey)
+	_, err := strangerClient.AdoptDevice(t.Context(), &pb.AdoptDeviceRequest{PeerId: owner.PeerID})
+	if status.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), identity.PeerID) {
+		t.Errorf("AdoptDevice() for another machine = %v", err)
+	}
+	first, err := machine.adopt(t, ownerClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relationship := first.GetRelationship()
+	if first.GetState() != pb.AdoptionState_ADOPTION_STATE_ADOPTED ||
+		relationship.GetSpiffeId() != owner.SPIFFEID ||
+		relationship.GetPeerId() != identity.PeerID ||
+		relationship.GetTrustDomain() != identity.TrustDomain {
+		t.Errorf("AdoptDevice() = %v", first)
+	}
+
+	// After a restart, and before armory has its PIN.
+	config.Store = fileStore(t, folder)
+	config.KeyManager = untouchedKeyManager{t}
+	restarted := NewTrustServerForSetup(config)
+	answer, err := restarted.GetOwner(t.Context(), &emptypb.Empty{})
+	if err != nil || answer.GetOwnerSpiffeId() != owner.SPIFFEID {
+		t.Errorf("GetOwner() after a restart = %v, %v", answer, err)
+	}
+	config.KeyManager = keys
+	again := openMachine(t, identity, keys, NewTrustServerForSetup(config))
+	if created := again.createDeviceCA(t); created.GetAdoptionState() != pb.AdoptionState_ADOPTION_STATE_ADOPTED {
+		t.Errorf("the state after a restart is %v", created.GetAdoptionState())
+	}
+
+	for name, machine := range map[string]*networkMachine{"": machine, " after a restart": again} {
+		// Every connection has a new certificate for the same key.
+		for range 2 {
+			if answer, err := machine.adopt(t, machine.dial(t, owner, ownerKey)); err != nil || !proto.Equal(answer, first) {
+				t.Errorf("AdoptDevice() by the owner%s = %v, %v", name, answer, err)
+			}
+		}
+		if _, err := machine.adopt(t, machine.dial(t, stranger, strangerKey)); status.Code(err) != codes.PermissionDenied {
+			t.Errorf("AdoptDevice() by somebody else%s = %v, want PermissionDenied", name, err)
+		}
+		if got := ownerOf(t, machine.setup); got != owner.SPIFFEID {
+			t.Errorf("the owner%s is %s, want %s", name, got, owner.SPIFFEID)
+		}
+	}
+	if _, err := machine.adopt(t, strangerClient); status.Code(err) != codes.PermissionDenied {
+		t.Errorf("AdoptDevice() on a connection from before the adoption = %v, want PermissionDenied", err)
+	}
+}
+
+// The port lets all of them pass, because none is the owner yet.
+func TestOneOfSeveralApplicationsGetsTheMachine(t *testing.T) {
+	machine := newNetworkMachine(t)
+	machine.createDeviceCA(t)
+	results := make(chan error)
+	for range 8 {
+		application, key := testIdentity(t)
+		state := testTLSState(t, application, key)
+		go func() {
+			_, err := machine.server.AdoptDevice(
+				peerContextWithTLS(state),
+				&pb.AdoptDeviceRequest{PeerId: machine.identity.PeerID},
+			)
+			results <- err
+		}()
+	}
+	adopted := 0
+	for range 8 {
+		switch err := <-results; status.Code(err) {
+		case codes.OK:
+			adopted++
+		case codes.PermissionDenied:
+		default:
+			t.Errorf("AdoptDevice() = %v", err)
+		}
+	}
+	if adopted != 1 {
+		t.Errorf("%d applications adopted the machine", adopted)
+	}
+}
+
+// slowKeyManager takes its time for a public key, as armory's hardware does.
+type slowKeyManager struct{ *softwareKeyManager }
+
+func (m slowKeyManager) Metadata(ctx context.Context, role armory.Role) (armory.KeyMetadata, error) {
+	time.Sleep(40 * time.Millisecond)
+	return m.softwareKeyManager.Metadata(ctx, role)
+}
+
+// The user adopts the machine while setup still asks for certificates.
+func TestAdoptionDuringCreateDeviceCA(t *testing.T) {
+	identity, keys := hsmMachine(t)
+	machine := openMachine(t, identity, keys, NewTrustServerForSetup(setupConfig(slowKeyManager{keys})))
+	machine.createDeviceCA(t)
+	owner, key := testIdentity(t)
+	client := machine.dial(t, owner, key)
+	created := make(chan error)
+	go func() {
+		_, err := machine.setup.CreateDeviceCA(t.Context(), deviceCARequest(identity))
+		created <- err
+	}()
+	// The root CA's certificate is the first one that the call asks for.
+	time.Sleep(60 * time.Millisecond)
+	if _, err := machine.adopt(t, client); err != nil {
+		t.Errorf("AdoptDevice() during CreateDeviceCA() = %v", err)
+	}
+	if err := <-created; err != nil {
+		t.Errorf("CreateDeviceCA() during an adoption = %v", err)
 	}
 }
 

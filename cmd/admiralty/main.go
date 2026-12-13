@@ -24,6 +24,10 @@ import (
 	"google.golang.org/grpc"
 )
 
+// recordPath is admiralty's own record. It matches StateDirectory= in
+// sovereignite-admiralty.service, and no other service reads it.
+const recordPath = "/var/lib/sovereignite/admiralty/trust.json"
+
 func main() {
 	if err := run(os.Args[1:]); err != nil {
 		slog.Error("trust service stopped", "error", err)
@@ -46,7 +50,11 @@ func run(arguments []string) error {
 		return err
 	}
 	defer func() { _ = keys.Close() }()
-	return serve(ctx, configuration(armory.NewClient(keys), lifetimes), socket.Serve)
+	record, err := admiralty.NewFileStore(recordPath)
+	if err != nil {
+		return err
+	}
+	return serve(ctx, configuration(record, armory.NewClient(keys), lifetimes), socket.Serve)
 }
 
 // serve answers calls on the Unix socket until ctx ends, and the application on
@@ -57,7 +65,7 @@ func serve(
 	onSocket func(context.Context, func(*grpc.Server)) error,
 ) error {
 	trust := admiralty.NewTrustServerForSetup(config)
-	port, err := trust.NewPort(nil)
+	port, err := trust.NewPort()
 	if err != nil {
 		return err
 	}
@@ -76,15 +84,15 @@ var lifetimes = admiralty.CertificateLifetimes{
 	Device:    24 * time.Hour,
 }
 
-// configuration keeps the trust state in memory. The policy authorizes the calls
-// of the setup process only. The public snapshot builder and the publisher are
-// unset: every operation that needs one returns its error.
+// configuration is that of the trust service. The public snapshot builder and the
+// publisher are unset: every operation that needs one returns its error.
 func configuration(
+	record admiralty.Store,
 	keys admiralty.CertificateKeyManager,
 	lifetimes admiralty.CertificateLifetimes,
 ) admiralty.ServiceConfig {
 	return admiralty.ServiceConfig{
-		Store:                       admiralty.NewMemoryStore(),
+		Store:                       record,
 		KeyManager:                  keys,
 		Policy:                      admiralty.SetupPolicy{Lifetimes: lifetimes},
 		MaximumGrantLifetime:        10 * time.Minute,

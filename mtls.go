@@ -5,7 +5,6 @@
 package admiralty
 
 import (
-	"crypto/sha256"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -18,9 +17,8 @@ import (
 // whose client has proven the key in its name. It intentionally contains no
 // private key or authorization decision.
 type VerifiedMTLSPeer struct {
-	identity        DeviceIdentity
-	certificateDER  []byte
-	certificateHash [sha256.Size]byte
+	identity       DeviceIdentity
+	certificateDER []byte
 }
 
 // Identity returns the authenticated canonical device identity.
@@ -31,11 +29,6 @@ func (p VerifiedMTLSPeer) Identity() DeviceIdentity {
 // CertificateDER returns a copy of the authenticated leaf certificate.
 func (p VerifiedMTLSPeer) CertificateDER() []byte {
 	return slices.Clone(p.certificateDER)
-}
-
-// CertificateSHA256 returns the authenticated leaf certificate fingerprint.
-func (p VerifiedMTLSPeer) CertificateSHA256() [sha256.Size]byte {
-	return p.certificateHash
 }
 
 // VerifyMutualTLSPeer returns the application at the other end of a TLS 1.3
@@ -61,8 +54,7 @@ func VerifyMutualTLSPeer(state tls.ConnectionState) (VerifiedMTLSPeer, error) {
 		return VerifiedMTLSPeer{}, fmt.Errorf("mTLS client SPIFFE ID: %w", err)
 	}
 	return VerifiedMTLSPeer{
-		identity:        identity,
-		certificateDER:  slices.Clone(leaf.Raw),
-		certificateHash: sha256.Sum256(leaf.Raw),
+		identity:       identity,
+		certificateDER: slices.Clone(leaf.Raw),
 	}, nil
 }

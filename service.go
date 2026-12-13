@@ -71,8 +71,10 @@ type Service struct {
 	openMu    sync.Mutex
 	mu        sync.Mutex
 	publishMu sync.Mutex
-	issueMu   sync.Mutex
-	createMu  sync.Mutex
+	// issueMu is held from reading the record to the last change of it, by everything
+	// that setup and the application can do at the same time.
+	issueMu  sync.Mutex
+	createMu sync.Mutex
 	// created is the last answer of createDeviceCA.
 	created atomic.Pointer[DeviceCertificates]
 
@@ -190,10 +192,10 @@ func (s *Service) Open(ctx context.Context) error {
 			next := cloneSnapshot(snapshot)
 			next.Revision++
 			for id, pending := range next.PendingCertificates {
-				next.BurnedSerials[pending.Serial] = now
+				burnSerial(&next, pending.Serial, now)
 				delete(next.PendingCertificates, id)
 			}
-			if err := s.attachIssuanceOutbox(ctx, &next, now); err != nil {
+			if err := s.attachOutboxWithBuilder(ctx, &next, now); err != nil {
 				return fmt.Errorf("publish uncertain certificate serials: %w", err)
 			}
 			if err := s.config.Store.Commit(snapshot.Revision, next); err != nil {
@@ -296,12 +298,15 @@ func (s *Service) GetFederations() ([]FederationRecord, error) {
 
 // AdoptDevice applies an injected authorization grant to the exact local
 // target selected by the committed RPC. The caller is derived exclusively from
-// a verified mutual-TLS client certificate.
+// a verified mutual-TLS client certificate. The owner gets the relationship that
+// already exists.
 func (s *Service) AdoptDevice(
 	ctx context.Context,
 	state tls.ConnectionState,
 	targetPeerID string,
 ) (RelationshipRecord, error) {
+	s.issueMu.Lock()
+	defer s.issueMu.Unlock()
 	peer, current, now, err := s.authorizedInput(
 		ctx,
 		state,
@@ -315,6 +320,9 @@ func (s *Service) AdoptDevice(
 	}
 	if targetPeerID != s.config.Identity.PeerID {
 		return RelationshipRecord{}, errors.New("adoption target is not the local device")
+	}
+	if relationship, err := requireAuthorizedPrincipal(current, peer, true); err == nil {
+		return relationship, nil
 	}
 	grant, err := s.callPolicy(ctx, AuthorizationIntent{
 		Operation:       OperationAdopt,
@@ -339,7 +347,7 @@ func (s *Service) AdoptDevice(
 		return RelationshipRecord{}, err
 	}
 	recordAppliedGrant(&next, grant, OperationAdopt, now)
-	if err := s.attachPublicOutbox(ctx, &next, now); err != nil {
+	if err := s.attachOutboxWithBuilder(ctx, &next, now); err != nil {
 		return RelationshipRecord{}, err
 	}
 	if err := s.commitCandidate(current.Revision, next); err != nil {
@@ -1225,7 +1233,7 @@ func (s *Service) finalizePending(
 		if err := apply(&next, pending, now); err != nil {
 			return err
 		}
-		if err := s.attachIssuanceOutbox(ctx, &next, now); err != nil {
+		if err := s.attachOutboxWithBuilder(ctx, &next, now); err != nil {
 			return err
 		}
 		err = s.commitCandidate(current.Revision, next)
@@ -1237,6 +1245,22 @@ func (s *Service) finalizePending(
 		}
 	}
 	return ErrRevisionConflict
+}
+
+// burnSerial records a serial whose certificate may or may not exist. The record
+// outlives every start, so it keeps only the newest ones: a full record would let
+// admiralty make no certificate any more.
+func burnSerial(next *Snapshot, serial string, now time.Time) {
+	next.BurnedSerials[serial] = now
+	for len(next.BurnedSerials) > maximumCertificates {
+		var oldest string
+		for other, burned := range next.BurnedSerials {
+			if other != serial && (oldest == "" || burned.Before(next.BurnedSerials[oldest])) {
+				oldest = other
+			}
+		}
+		delete(next.BurnedSerials, oldest)
+	}
 }
 
 func (s *Service) burnPending(
@@ -1256,8 +1280,8 @@ func (s *Service) burnPending(
 		next := cloneSnapshot(current)
 		next.Revision++
 		delete(next.PendingCertificates, pendingID)
-		next.BurnedSerials[pending.Serial] = now
-		if err := s.attachIssuanceOutbox(ctx, &next, now); err != nil {
+		burnSerial(&next, pending.Serial, now)
+		if err := s.attachOutboxWithBuilder(ctx, &next, now); err != nil {
 			return errors.Join(operationErr, err)
 		}
 		err = s.commitCandidate(current.Revision, next)
@@ -1271,10 +1295,10 @@ func (s *Service) burnPending(
 	return errors.Join(operationErr, ErrRevisionConflict)
 }
 
-// attachIssuanceOutbox queues the public snapshot that contains a new
-// certificate. Without a builder nothing is queued: the certificate is for the
-// caller, and every later public snapshot contains it.
-func (s *Service) attachIssuanceOutbox(
+// attachOutboxWithBuilder queues the public snapshot after an adoption or a new
+// certificate. Without a builder nothing is queued: the caller has the answer, and
+// every later public snapshot contains it.
+func (s *Service) attachOutboxWithBuilder(
 	ctx context.Context,
 	next *Snapshot,
 	now time.Time,
@@ -1405,7 +1429,7 @@ func applyAdoption(
 		}
 	case grant.OwnershipRole == OwnershipRoleOwner:
 		if hasActiveOwner {
-			return RelationshipRecord{}, errors.New("an active owner already exists")
+			return RelationshipRecord{}, fmt.Errorf("%w: this machine has another owner", ErrNotAuthorized)
 		}
 	case grant.OwnershipRole == OwnershipRoleBackupAdmin:
 		if !hasAuthorizedOwner {
@@ -1414,22 +1438,20 @@ func applyAdoption(
 			)
 		}
 	}
-	certificateHash := peer.CertificateSHA256()
 	id := relationshipID(
 		grant.GrantID,
 		next.Identity.PeerID,
 		peerIdentity.SPIFFEID,
 	)
 	relationship := RelationshipRecord{
-		ID:                       id,
-		TargetPeerID:             next.Identity.PeerID,
-		PrincipalSPIFFEID:        peerIdentity.SPIFFEID,
-		PrincipalCertificateHash: hex.EncodeToString(certificateHash[:]),
-		Role:                     grant.OwnershipRole,
-		Phase:                    grant.RelationshipPhase,
-		Generation:               1,
-		EstablishedAt:            now,
-		UpdatedAt:                now,
+		ID:                id,
+		TargetPeerID:      next.Identity.PeerID,
+		PrincipalSPIFFEID: peerIdentity.SPIFFEID,
+		Role:              grant.OwnershipRole,
+		Phase:             grant.RelationshipPhase,
+		Generation:        1,
+		EstablishedAt:     now,
+		UpdatedAt:         now,
 	}
 	next.Relationships[id] = relationship
 	return relationship, nil
@@ -1472,6 +1494,9 @@ func ownerIn(snapshot Snapshot) string {
 	return ""
 }
 
+// requireAuthorizedPrincipal finds the relationship of the peer by its SPIFFE ID,
+// which is made from its key. So it does not matter that the peer renews its
+// certificate.
 func requireAuthorizedPrincipal(
 	snapshot Snapshot,
 	peer VerifiedMTLSPeer,
@@ -1481,10 +1506,6 @@ func requireAuthorizedPrincipal(
 		if relationship.PrincipalSPIFFEID != peer.Identity().SPIFFEID ||
 			relationship.Phase != RelationshipPhaseAuthorized {
 			continue
-		}
-		fingerprint := peer.CertificateSHA256()
-		if relationship.PrincipalCertificateHash != hex.EncodeToString(fingerprint[:]) {
-			return RelationshipRecord{}, ErrNotAuthorized
 		}
 		if requireOwner && relationship.Role != OwnershipRoleOwner {
 			return RelationshipRecord{}, ErrNotAuthorized

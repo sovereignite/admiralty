@@ -56,15 +56,14 @@ const (
 // RelationshipRecord is a durable ownership/adoption relationship. Approval
 // protocol material is not persisted.
 type RelationshipRecord struct {
-	ID                       string            `json:"id"`
-	TargetPeerID             string            `json:"target_peer_id"`
-	PrincipalSPIFFEID        string            `json:"principal_spiffe_id"`
-	PrincipalCertificateHash string            `json:"principal_certificate_sha256"`
-	Role                     OwnershipRole     `json:"role"`
-	Phase                    RelationshipPhase `json:"phase"`
-	Generation               uint64            `json:"generation"`
-	EstablishedAt            time.Time         `json:"established_at"`
-	UpdatedAt                time.Time         `json:"updated_at"`
+	ID                string            `json:"id"`
+	TargetPeerID      string            `json:"target_peer_id"`
+	PrincipalSPIFFEID string            `json:"principal_spiffe_id"`
+	Role              OwnershipRole     `json:"role"`
+	Phase             RelationshipPhase `json:"phase"`
+	Generation        uint64            `json:"generation"`
+	EstablishedAt     time.Time         `json:"established_at"`
+	UpdatedAt         time.Time         `json:"updated_at"`
 }
 
 // CertificateRecord contains a public certificate and its local status.
@@ -360,9 +359,6 @@ func validateRelationships(snapshot Snapshot) error {
 		}
 		if _, err := ParseDeviceSPIFFEID(relationship.PrincipalSPIFFEID); err != nil {
 			return fmt.Errorf("relationship principal: %w", err)
-		}
-		if !certificateIDPattern.MatchString(relationship.PrincipalCertificateHash) {
-			return errors.New("relationship principal certificate hash is invalid")
 		}
 		if relationship.Role != OwnershipRoleOwner &&
 			relationship.Role != OwnershipRoleBackupAdmin {
