@@ -20,7 +20,10 @@ type Operation string
 const (
 	// OperationCreateDeviceCA is the call itself. The operations for the three
 	// certificates follow only if one has to be issued.
-	OperationCreateDeviceCA       Operation = "create-device-ca"
+	OperationCreateDeviceCA Operation = "create-device-ca"
+	// OperationIssueMeshCA is for the CA of the cluster's mesh, whose key is made in
+	// the cluster.
+	OperationIssueMeshCA          Operation = "issue-mesh-ca"
 	OperationListRelationships    Operation = "list-relationships"
 	OperationAdopt                Operation = "adopt"
 	OperationRevokeRelationship   Operation = "revoke-relationship"
@@ -96,12 +99,14 @@ type CertificateLifetimes struct {
 	// IssuingCA is for the CA below the root that signs the machine's own
 	// certificate.
 	IssuingCA time.Duration
+	// MeshCA is for the CA below the root that the cluster's mesh has.
+	MeshCA time.Duration
 	// Device is for the machine's own certificate.
 	Device time.Duration
 }
 
 // check names every lifetime that is not set. The key manager keeps the first
-// certificate it signs for a CA, so no request is made before all three are
+// certificate it signs for a CA, so no request is made before all of them are
 // set.
 func (l CertificateLifetimes) check() error {
 	var missing []string
@@ -111,6 +116,7 @@ func (l CertificateLifetimes) check() error {
 	}{
 		{"device root CA", l.RootCA},
 		{"issuing CA", l.IssuingCA},
+		{"mesh CA", l.MeshCA},
 		{"device certificate", l.Device},
 	} {
 		if lifetime.value <= 0 {
@@ -128,12 +134,18 @@ func (l CertificateLifetimes) check() error {
 // everything it signs has to fit into a third. It ignores a lifetime that is not
 // set.
 func (l CertificateLifetimes) Validate() error {
-	if l.RootCA > 0 && l.IssuingCA > l.RootCA/3 {
-		return fmt.Errorf(
-			"the issuing CA's lifetime of %s is longer than a third of the device root CA's of %s",
-			l.IssuingCA,
-			l.RootCA,
-		)
+	for _, below := range []struct {
+		name  string
+		value time.Duration
+	}{{"issuing", l.IssuingCA}, {"mesh", l.MeshCA}} {
+		if l.RootCA > 0 && below.value > l.RootCA/3 {
+			return fmt.Errorf(
+				"the %s CA's lifetime of %s is longer than a third of the device root CA's of %s",
+				below.name,
+				below.value,
+				l.RootCA,
+			)
+		}
 	}
 	if l.IssuingCA > 0 && l.Device > l.IssuingCA/3 {
 		return fmt.Errorf(
@@ -151,6 +163,8 @@ func (l CertificateLifetimes) of(operation Operation) time.Duration {
 		return l.RootCA
 	case OperationInitializeIssuingCA:
 		return l.IssuingCA
+	case OperationIssueMeshCA:
+		return l.MeshCA
 	case OperationIssueMTLSCertificate:
 		return l.Device
 	default:

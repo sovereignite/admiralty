@@ -551,6 +551,91 @@ func (s *Service) initializeCA(
 	return slices.Clone(encoded), nil
 }
 
+// IssueMeshCA returns the certificate of the mesh's CA for the key in a PKCS #10
+// request, and that of the device root CA, which signed it. The same key gets the
+// same certificate until that is due for renewal.
+func (s *Service) IssueMeshCA(ctx context.Context, requestDER []byte) ([][]byte, error) {
+	s.issueMu.Lock()
+	defer s.issueMu.Unlock()
+	current, now, err := s.currentState(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(current.PendingCertificates) != 0 {
+		return nil, errors.New("uncertain certificate issuance requires recovery")
+	}
+	grant, err := s.callPolicy(ctx, AuthorizationIntent{
+		Operation:       OperationIssueMeshCA,
+		LocalIdentity:   s.config.Identity,
+		CurrentRevision: current.Revision,
+	}, current, now)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.validateCertificateGrant(grant, OperationIssueMeshCA, now); err != nil {
+		return nil, err
+	}
+	request, err := parseMeshCARequest(requestDER)
+	if err != nil {
+		return nil, err
+	}
+	if len(current.ActiveCACertificate) == 0 {
+		return nil, ErrNoDeviceCA
+	}
+	if len(current.MeshCACertificate) != 0 {
+		kept, err := x509.ParseCertificate(current.MeshCACertificate)
+		if err != nil {
+			return nil, fmt.Errorf("parse the mesh CA certificate: %w", err)
+		}
+		if samePublicKey(kept.PublicKey, request.PublicKey) && !renewalDue(kept, now) {
+			return [][]byte{current.MeshCACertificate, current.ActiveCACertificate}, nil
+		}
+	}
+	root, err := x509.ParseCertificate(current.ActiveCACertificate)
+	if err != nil {
+		return nil, fmt.Errorf("parse the device root CA: %w", err)
+	}
+	pending, err := s.reserveCertificate(
+		current,
+		grant,
+		OperationIssueMeshCA,
+		"",
+		"",
+		s.config.Identity.SPIFFEID,
+		request.RawSubjectPublicKeyInfo,
+		now,
+	)
+	if err != nil {
+		return nil, err
+	}
+	serial, _ := new(big.Int).SetString(pending.Serial, 10)
+	certificate, err := issueMeshCA(
+		ctx,
+		s.config.KeyManager,
+		s.config.Identity,
+		root,
+		request,
+		serial,
+		pending.NotBefore,
+		pending.NotAfter,
+	)
+	bookkeepingCtx := context.WithoutCancel(ctx)
+	if err != nil {
+		return nil, s.burnPending(bookkeepingCtx, pending.ID, err)
+	}
+	if err := s.finalizePending(
+		bookkeepingCtx,
+		pending.ID,
+		func(next *Snapshot, _ PendingCertificate, _ time.Time) error {
+			next.MeshCACertificate = slices.Clone(certificate.Raw)
+			return nil
+		},
+	); err != nil {
+		return nil, s.burnPending(bookkeepingCtx, pending.ID, err)
+	}
+	return [][]byte{certificate.Raw, root.Raw}, nil
+}
+
 // IssueLocalMTLSCertificate issues only the canonical local device identity.
 // Mobile/client subject namespaces and enrollment remain blocked by D-004 and
 // are not generalized here.
@@ -1193,11 +1278,14 @@ func (s *Service) reserveCertificate(
 	next.Revision++
 	next.NextSerial++
 	next.PendingCertificates[pending.ID] = pending
-	// Every call of CreateDeviceCA applies three grants. One that has expired is
+	// Every certificate applies a grant. One that has expired is
 	// refused for that, so its record is not needed any more.
 	maps.DeleteFunc(next.AppliedGrants, func(_ string, old AppliedGrant) bool {
 		switch old.Operation {
-		case OperationInitializeCA, OperationInitializeIssuingCA, OperationIssueMTLSCertificate:
+		case OperationInitializeCA,
+			OperationInitializeIssuingCA,
+			OperationIssueMTLSCertificate,
+			OperationIssueMeshCA:
 			return now.After(old.AppliedAt.Add(s.config.MaximumGrantLifetime))
 		default:
 			return false

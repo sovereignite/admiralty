@@ -16,19 +16,19 @@ import (
 // Authorize in the same call.
 const setupGrantLifetime = time.Minute
 
-// SetupPolicy authorizes two things, and denies every other operation.
+// SetupPolicy authorizes three calls, and denies every other operation.
 //
-// CreateDeviceCA and its three certificates are for a caller on this machine's own
-// socket: sovereignite-admiralty.socket gives that socket to root alone, and
-// sovereignite-setup runs as root.
+// CreateDeviceCA with its three certificates, and IssueMeshCA, are for a caller on
+// this machine's own socket: sovereignite-admiralty.socket gives that socket to root
+// alone, and sovereignite-setup and drydock run as root.
 //
 // AdoptDevice is for an application that has proven its key, which becomes the
 // owner. Who may call it is checked before, by the port of signal/network: an
 // application on the machine's local network, or the owner. That a machine has one
 // owner only is checked afterwards, when the record changes.
 type SetupPolicy struct {
-	// Lifetimes is how long the three certificates are valid. Without all three
-	// none is created.
+	// Lifetimes is how long the certificates are valid. If one is missing, none is
+	// created.
 	Lifetimes CertificateLifetimes
 }
 
@@ -41,7 +41,8 @@ func (p SetupPolicy) Authorize(
 	case OperationCreateDeviceCA,
 		OperationInitializeCA,
 		OperationInitializeIssuingCA,
-		OperationIssueMTLSCertificate:
+		OperationIssueMTLSCertificate,
+		OperationIssueMeshCA:
 	case OperationAdopt:
 		if intent.Peer.Identity() == (DeviceIdentity{}) {
 			return AuthorizationGrant{}, ErrNotAuthorized

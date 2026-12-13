@@ -5,6 +5,7 @@
 package admiralty
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -13,6 +14,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
 	"math/big"
 	"net/url"
@@ -36,6 +38,7 @@ var testNow = time.Date(2026, 7, 28, 12, 0, 0, 0, time.UTC)
 var testLifetimes = CertificateLifetimes{
 	RootCA:    400 * time.Hour,
 	IssuingCA: 96 * time.Hour,
+	MeshCA:    72 * time.Hour,
 	Device:    24 * time.Hour,
 }
 
@@ -228,8 +231,8 @@ func (p *testPublisher) Publish(
 // softwareKeyManager answers like armory, with keys in memory: it applies
 // armory's certificate policy, and keeps what the device root CA signed and
 // returns it from then on. Its errors have the codes of armory's server. Unlike
-// armory it also signs the federation
-// cross-certificate, for the tests of Federate.
+// armory it also signs the federation cross-certificate, for the tests of Federate,
+// and the mesh CA's certificate, for which armory has no profile yet.
 type softwareKeyManager struct {
 	keys          map[armory.Role]crypto.Signer
 	kept          map[armory.Role][]byte
@@ -312,6 +315,37 @@ func (m *softwareKeyManager) certificate(_ context.Context, role armory.Role) ([
 	return m.kept[role], nil
 }
 
+// checkMeshCA stands in for armory's profile of the mesh CA. It does not check the
+// cluster's own request, because armory.CertificateRequest has no field for it.
+func (m *softwareKeyManager) checkMeshCA(request armory.CertificateRequest) error {
+	template := request.Template
+	key, ok := request.SubjectPublicKey.(*ecdsa.PublicKey)
+	switch {
+	case request.Role != armory.RoleDeviceRootCA:
+		return errors.New("the device root CA signs the mesh CA")
+	case !bytes.Equal(request.Parent.Raw, m.kept[armory.RoleDeviceRootCA]):
+		return errors.New("the parent is not the root certificate that armory keeps")
+	case !ok || key.Curve != elliptic.P384():
+		return errors.New("the mesh CA has no P-384 key")
+	case template.KeyUsage != x509.KeyUsageCertSign|x509.KeyUsageCRLSign ||
+		!template.BasicConstraintsValid || !template.IsCA ||
+		template.MaxPathLen != 0 || !template.MaxPathLenZero:
+		return errors.New("the mesh CA signs certificates, and none of a CA")
+	case template.NotAfter.Sub(template.NotBefore) > 90*24*time.Hour,
+		template.NotBefore.Before(request.Parent.NotBefore),
+		template.NotAfter.After(request.Parent.NotAfter):
+		return errors.New("the mesh CA is valid for too long")
+	case template.Subject.String() != pkix.Name{
+		CommonName:         request.Parent.Subject.CommonName,
+		Organization:       []string{"Sovereignite"},
+		OrganizationalUnit: []string{"mesh-ca"},
+	}.String(),
+		len(template.DNSNames)+len(template.URIs)+len(template.IPAddresses)+len(template.ExtKeyUsage) != 0:
+		return errors.New("the mesh CA has other names or uses")
+	}
+	return nil
+}
+
 func (m *softwareKeyManager) IssueCertificate(
 	ctx context.Context,
 	request armory.CertificateRequest,
@@ -323,7 +357,13 @@ func (m *softwareKeyManager) IssueCertificate(
 	if m.issueErr != nil {
 		return nil, m.issueErr
 	}
-	if request.Profile != profileCrossCertificate {
+	switch request.Profile {
+	case profileCrossCertificate:
+	case profileMeshCA:
+		if err := m.checkMeshCA(request); err != nil {
+			return nil, status.Error(codes.PermissionDenied, err.Error())
+		}
+	default:
 		policy := armory.DeviceCertificatePolicy(m.Metadata, m.certificate)
 		if err := policy.AuthorizeCertificate(ctx, request); err != nil {
 			return nil, status.Error(codes.PermissionDenied, err.Error())

@@ -38,6 +38,7 @@ var setupOperations = []Operation{
 	OperationInitializeCA,
 	OperationInitializeIssuingCA,
 	OperationIssueMTLSCertificate,
+	OperationIssueMeshCA,
 }
 
 func callerContext(address net.Addr) context.Context {
@@ -54,6 +55,7 @@ func TestSetupPolicyAuthorizesOnlyTheSetupOperationsOnTheLocalSocket(t *testing.
 		OperationInitializeCA,
 		OperationInitializeIssuingCA,
 		OperationIssueMTLSCertificate,
+		OperationIssueMeshCA,
 		OperationRevokeCertificate,
 		OperationFederate,
 		"unknown",
@@ -108,15 +110,17 @@ func TestSetupPolicyMakesAnApplicationTheOwner(t *testing.T) {
 
 // incompleteLifetimes maps what an error has to name to the lifetimes without it.
 func incompleteLifetimes() map[string]CertificateLifetimes {
-	noRoot, noIssuing, noDevice := testLifetimes, testLifetimes, testLifetimes
+	noRoot, noIssuing, noMesh, noDevice := testLifetimes, testLifetimes, testLifetimes, testLifetimes
 	noRoot.RootCA = 0
 	noIssuing.IssuingCA = 0
+	noMesh.MeshCA = 0
 	noDevice.Device = -time.Hour
 	return map[string]CertificateLifetimes{
 		"device root CA":     noRoot,
 		"issuing CA":         noIssuing,
+		"mesh CA":            noMesh,
 		"device certificate": noDevice,
-		"device root CA, issuing CA, device certificate": {},
+		"device root CA, issuing CA, mesh CA, device certificate": {},
 	}
 }
 
@@ -161,7 +165,7 @@ func (m untouchedKeyManager) IssueCertificate(
 
 // The key manager keeps the first root certificate it signs, so a missing
 // lifetime of another certificate has to be found before that.
-func TestCreateDeviceCAAsksForNothingWithoutAllThreeLimits(t *testing.T) {
+func TestCreateDeviceCAAsksForNothingWithoutEveryLimit(t *testing.T) {
 	t.Parallel()
 
 	local, _ := testIdentity(t)

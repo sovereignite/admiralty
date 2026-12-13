@@ -76,11 +76,12 @@ func serve(
 	})
 }
 
-// lifetimes are one year for the device root CA, 90 days for the issuing CA and
-// 24 hours for the machine's own certificate.
+// lifetimes are one year for the device root CA, 90 days for the two CAs below it
+// and 24 hours for the machine's own certificate.
 var lifetimes = admiralty.CertificateLifetimes{
 	RootCA:    365 * 24 * time.Hour,
 	IssuingCA: 90 * 24 * time.Hour,
+	MeshCA:    90 * 24 * time.Hour,
 	Device:    24 * time.Hour,
 }
 

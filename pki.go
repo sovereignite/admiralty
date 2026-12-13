@@ -10,6 +10,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
@@ -25,7 +26,11 @@ import (
 	"github.com/sovereignite/armory"
 )
 
-const profileCrossCertificate = "sovereignite-federation-cross-certificate-v1"
+const (
+	profileCrossCertificate = "sovereignite-federation-cross-certificate-v1"
+	// profileMeshCA is the name in signal's IssueCertificateRequest.
+	profileMeshCA = "sovereignite-mesh-ca-v1"
+)
 
 // CertificateKeyManager is the narrow certificate boundary to the keys in the
 // TPM or HSM. The Trust service never receives a crypto.Signer or private-key
@@ -259,6 +264,78 @@ func issueCA(
 		}
 		request.Parent = root
 	}
+	return signCA(ctx, manager, request, renewal)
+}
+
+// issueMeshCA returns a new certificate of the mesh's CA, signed by the device root
+// CA. Only the key is taken from the request of the cluster.
+//
+// Not built yet: armory also wants the cluster's request, to check itself that its
+// sender has the key. armory.CertificateRequest has no field for it, and armory does
+// not have this profile, so it refuses the certificate.
+func issueMeshCA(
+	ctx context.Context,
+	manager CertificateKeyManager,
+	identity DeviceIdentity,
+	root *x509.Certificate,
+	request *x509.CertificateRequest,
+	serial *big.Int,
+	notBefore time.Time,
+	notAfter time.Time,
+) (*x509.Certificate, error) {
+	if err := checkWithin(notAfter, root); err != nil {
+		return nil, err
+	}
+	return signCA(ctx, manager, armory.CertificateRequest{
+		Role:    armory.RoleDeviceRootCA,
+		Profile: profileMeshCA,
+		Template: &x509.Certificate{
+			SerialNumber: serial,
+			Subject: pkix.Name{
+				CommonName:         identity.TrustDomain,
+				Organization:       []string{"Sovereignite"},
+				OrganizationalUnit: []string{"mesh-ca"},
+			},
+			NotBefore:             notBefore,
+			NotAfter:              notAfter,
+			KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+			BasicConstraintsValid: true,
+			IsCA:                  true,
+			MaxPathLen:            0,
+			MaxPathLenZero:        true,
+			PublicKey:             request.PublicKey,
+		},
+		Parent:           root,
+		SubjectPublicKey: request.PublicKey,
+	}, true)
+}
+
+// parseMeshCARequest returns a PKCS #10 request whose sender has proven that it has
+// the key.
+func parseMeshCARequest(encoded []byte) (*x509.CertificateRequest, error) {
+	request, err := x509.ParseCertificateRequest(encoded)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrCertificateRequest, err)
+	}
+	if err := request.CheckSignature(); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrCertificateRequest, err)
+	}
+	key, ok := request.PublicKey.(*ecdsa.PublicKey)
+	if !ok || key.Curve != elliptic.P384() {
+		return nil, fmt.Errorf("%w: the key is not a P-384 key", ErrCertificateRequest)
+	}
+	return request, nil
+}
+
+// signCA asks armory for the certificate of a CA and checks the answer. Unless it
+// has to be a new one, it can be the one that armory keeps.
+func signCA(
+	ctx context.Context,
+	manager CertificateKeyManager,
+	request armory.CertificateRequest,
+	isNew bool,
+) (*x509.Certificate, error) {
+	template := request.Template
 	encoded, err := manager.IssueCertificate(ctx, request)
 	if err != nil {
 		return nil, fmt.Errorf("issue the CA certificate: %w", err)
@@ -267,10 +344,11 @@ func issueCA(
 	if err != nil {
 		return nil, fmt.Errorf("parse the CA certificate: %w", err)
 	}
-	if root == nil {
-		root = certificate
+	signer := request.Parent
+	if signer == template {
+		signer = certificate
 	}
-	if err := certificate.CheckSignatureFrom(root); err != nil {
+	if err := certificate.CheckSignatureFrom(signer); err != nil {
 		return nil, fmt.Errorf("verify the CA certificate: %w", err)
 	}
 	if !certificate.BasicConstraintsValid ||
@@ -278,16 +356,16 @@ func issueCA(
 		certificate.KeyUsage != template.KeyUsage ||
 		certificate.MaxPathLen != template.MaxPathLen ||
 		certificate.MaxPathLenZero != template.MaxPathLenZero ||
-		!samePublicKey(certificate.PublicKey, publicKey) {
+		!samePublicKey(certificate.PublicKey, request.SubjectPublicKey) {
 		return nil, errors.New("the CA certificate does not match the request")
 	}
 	if err := checkNames(certificate, template); err != nil {
 		return nil, fmt.Errorf("the CA certificate does not match the request: %w", err)
 	}
-	if renewal && (certificate.SerialNumber.Cmp(serial) != 0 ||
-		certificate.NotBefore.Before(notBefore) ||
-		certificate.NotAfter.After(notAfter)) {
-		return nil, errors.New("the CA certificate is not the renewed one")
+	if isNew && (certificate.SerialNumber.Cmp(template.SerialNumber) != 0 ||
+		certificate.NotBefore.Before(template.NotBefore) ||
+		certificate.NotAfter.After(template.NotAfter)) {
+		return nil, errors.New("the CA certificate is not the new one")
 	}
 	return certificate, nil
 }

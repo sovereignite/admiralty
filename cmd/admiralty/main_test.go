@@ -77,16 +77,23 @@ func createDeviceCA(ctx context.Context, t *testing.T, lifetimes admiralty.Certi
 	return err
 }
 
+func without(remove func(*admiralty.CertificateLifetimes)) admiralty.CertificateLifetimes {
+	changed := lifetimes
+	remove(&changed)
+	return changed
+}
+
 func TestCreateDeviceCANamesTheMissingLifetime(t *testing.T) {
 	ctx := peer.NewContext(t.Context(), &peer.Peer{Addr: &net.UnixAddr{Net: "unix"}})
 	for _, test := range []struct {
 		lifetimes admiralty.CertificateLifetimes
 		missing   string
 	}{
-		{admiralty.CertificateLifetimes{}, "device root CA, issuing CA, device certificate"},
-		{admiralty.CertificateLifetimes{IssuingCA: lifetimes.IssuingCA, Device: lifetimes.Device}, "device root CA"},
-		{admiralty.CertificateLifetimes{RootCA: lifetimes.RootCA, Device: lifetimes.Device}, "issuing CA"},
-		{admiralty.CertificateLifetimes{RootCA: lifetimes.RootCA, IssuingCA: lifetimes.IssuingCA}, "device certificate"},
+		{admiralty.CertificateLifetimes{}, "device root CA, issuing CA, mesh CA, device certificate"},
+		{without(func(l *admiralty.CertificateLifetimes) { l.RootCA = 0 }), "device root CA"},
+		{without(func(l *admiralty.CertificateLifetimes) { l.IssuingCA = 0 }), "issuing CA"},
+		{without(func(l *admiralty.CertificateLifetimes) { l.MeshCA = 0 }), "mesh CA"},
+		{without(func(l *admiralty.CertificateLifetimes) { l.Device = 0 }), "device certificate"},
 	} {
 		err := createDeviceCA(ctx, t, test.lifetimes)
 		if status.Code(err) != codes.FailedPrecondition ||

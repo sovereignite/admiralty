@@ -19,6 +19,11 @@ var (
 	// ErrPublicationSchemaUnavailable means authoritative public protocol
 	// document rendering remains unresolved.
 	ErrPublicationSchemaUnavailable = errors.New("public trust-state schema builder is unavailable")
+	// ErrNoDeviceCA means that the machine has no device root CA yet.
+	ErrNoDeviceCA = errors.New("the device CA has not been created")
+	// ErrCertificateRequest means that the request for the mesh CA's certificate
+	// cannot be used.
+	ErrCertificateRequest = errors.New("the certificate request is refused")
 	// ErrRevisionConflict means another writer committed state first.
 	ErrRevisionConflict = errors.New("trust state revision conflict")
 	// ErrStateRollback means durable state predates or differs from its

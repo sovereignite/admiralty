@@ -158,19 +158,22 @@ type Snapshot struct {
 	ActiveCAID          string         `json:"active_ca_id,omitempty"`
 	// IssuingCACertificate is the CA below the active CA. It signs the
 	// machine's own certificates.
-	IssuingCACertificate []byte                        `json:"issuing_ca_certificate,omitempty"`
-	Relationships        map[string]RelationshipRecord `json:"relationships"`
-	Certificates         map[string]CertificateRecord  `json:"certificates"`
-	PendingCertificates  map[string]PendingCertificate `json:"pending_certificates"`
-	BurnedSerials        map[string]time.Time          `json:"burned_serials"`
-	Revocations          map[string]RevocationRecord   `json:"revocations"`
-	Federations          map[string]FederationRecord   `json:"federations"`
-	Bundles              map[string]TrustBundleRecord  `json:"bundles"`
-	AppliedGrants        map[string]AppliedGrant       `json:"applied_grants"`
-	Outbox               map[string]Publication        `json:"outbox"`
-	Published            map[string]PublishedRecord    `json:"published"`
-	LastIPNSSequence     uint64                        `json:"last_ipns_sequence"`
-	LastPublishedRoot    string                        `json:"last_published_root,omitempty"`
+	IssuingCACertificate []byte `json:"issuing_ca_certificate,omitempty"`
+	// MeshCACertificate is the CA of the cluster's mesh below the active CA. The
+	// cluster has its key.
+	MeshCACertificate   []byte                        `json:"mesh_ca_certificate,omitempty"`
+	Relationships       map[string]RelationshipRecord `json:"relationships"`
+	Certificates        map[string]CertificateRecord  `json:"certificates"`
+	PendingCertificates map[string]PendingCertificate `json:"pending_certificates"`
+	BurnedSerials       map[string]time.Time          `json:"burned_serials"`
+	Revocations         map[string]RevocationRecord   `json:"revocations"`
+	Federations         map[string]FederationRecord   `json:"federations"`
+	Bundles             map[string]TrustBundleRecord  `json:"bundles"`
+	AppliedGrants       map[string]AppliedGrant       `json:"applied_grants"`
+	Outbox              map[string]Publication        `json:"outbox"`
+	Published           map[string]PublishedRecord    `json:"published"`
+	LastIPNSSequence    uint64                        `json:"last_ipns_sequence"`
+	LastPublishedRoot   string                        `json:"last_published_root,omitempty"`
 }
 
 func emptySnapshot() Snapshot {
@@ -210,6 +213,7 @@ func validateSnapshot(snapshot Snapshot) error {
 			len(snapshot.ActiveCACertificate) != 0 ||
 			snapshot.ActiveCAID != "" ||
 			len(snapshot.IssuingCACertificate) != 0 ||
+			len(snapshot.MeshCACertificate) != 0 ||
 			len(snapshot.Relationships) != 0 ||
 			len(snapshot.Certificates) != 0 ||
 			len(snapshot.PendingCertificates) != 0 ||
@@ -291,6 +295,9 @@ func validateCA(snapshot Snapshot) error {
 		if len(snapshot.IssuingCACertificate) != 0 {
 			return errors.New("issuing CA certificate exists without an active CA")
 		}
+		if len(snapshot.MeshCACertificate) != 0 {
+			return errors.New("mesh CA certificate exists without an active CA")
+		}
 		if _, exists := snapshot.Bundles[snapshot.Identity.TrustDomain]; exists {
 			return errors.New("local trust bundle exists without an active CA")
 		}
@@ -323,25 +330,33 @@ func validateCA(snapshot Snapshot) error {
 		!bytes.Equal(localBundle.CACertificates[0], snapshot.ActiveCACertificate) {
 		return errors.New("active CA certificate is missing from its domain-keyed bundle")
 	}
-	if len(snapshot.IssuingCACertificate) == 0 {
-		return nil
+	if len(snapshot.IssuingCACertificate) != 0 {
+		if err := validateCABelow(snapshot.IssuingCACertificate, certificate); err != nil {
+			return fmt.Errorf("issuing CA certificate: %w", err)
+		}
 	}
-	return validateIssuingCA(snapshot.IssuingCACertificate, certificate)
+	if len(snapshot.MeshCACertificate) != 0 {
+		if err := validateCABelow(snapshot.MeshCACertificate, certificate); err != nil {
+			return fmt.Errorf("mesh CA certificate: %w", err)
+		}
+	}
+	return nil
 }
 
-func validateIssuingCA(encoded []byte, root *x509.Certificate) error {
+// validateCABelow checks the certificate of a CA that the device root CA signs.
+func validateCABelow(encoded []byte, root *x509.Certificate) error {
 	if err := validateCACertificate(encoded); err != nil {
-		return fmt.Errorf("issuing CA certificate: %w", err)
+		return err
 	}
-	issuingCA, _ := x509.ParseCertificate(encoded)
-	if issuingCA.MaxPathLen != 0 || !issuingCA.MaxPathLenZero {
-		return errors.New("issuing CA certificate allows a CA below it")
+	certificate, _ := x509.ParseCertificate(encoded)
+	if certificate.MaxPathLen != 0 || !certificate.MaxPathLenZero {
+		return errors.New("it allows a CA below it")
 	}
-	if issuingCA.Subject.CommonName != root.Subject.CommonName {
-		return errors.New("issuing CA certificate is bound to a different trust domain")
+	if certificate.Subject.CommonName != root.Subject.CommonName {
+		return errors.New("it is bound to a different trust domain")
 	}
-	if err := issuingCA.CheckSignatureFrom(root); err != nil {
-		return fmt.Errorf("verify issuing CA certificate: %w", err)
+	if err := certificate.CheckSignatureFrom(root); err != nil {
+		return fmt.Errorf("verify: %w", err)
 	}
 	return nil
 }
@@ -446,7 +461,7 @@ func validateCertificates(snapshot Snapshot) error {
 		}
 		// The issuing CA can have another key by now.
 		root, _ := x509.ParseCertificate(snapshot.ActiveCACertificate)
-		if err := validateIssuingCA(certificate.IssuerDER, root); err != nil {
+		if err := validateCABelow(certificate.IssuerDER, root); err != nil {
 			return fmt.Errorf("issuer of a durable mTLS certificate: %w", err)
 		}
 		parent, _ := x509.ParseCertificate(certificate.IssuerDER)
@@ -480,6 +495,7 @@ func validateCertificates(snapshot Snapshot) error {
 			(pending.Operation != OperationInitializeCA &&
 				pending.Operation != OperationInitializeIssuingCA &&
 				pending.Operation != OperationIssueMTLSCertificate &&
+				pending.Operation != OperationIssueMeshCA &&
 				pending.Operation != OperationFederate) {
 			return errors.New("pending certificate authorization is invalid")
 		}
@@ -762,6 +778,7 @@ func cloneSnapshot(snapshot Snapshot) Snapshot {
 	cloned := snapshot
 	cloned.ActiveCACertificate = slices.Clone(snapshot.ActiveCACertificate)
 	cloned.IssuingCACertificate = slices.Clone(snapshot.IssuingCACertificate)
+	cloned.MeshCACertificate = slices.Clone(snapshot.MeshCACertificate)
 	cloned.Relationships = cloneMap(snapshot.Relationships)
 	cloned.Certificates = make(map[string]CertificateRecord, len(snapshot.Certificates))
 	for key, record := range snapshot.Certificates {

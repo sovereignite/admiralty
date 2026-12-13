@@ -19,7 +19,7 @@ import (
 const day = 24 * time.Hour
 
 // yearly are the lifetimes cmd/admiralty uses.
-var yearly = CertificateLifetimes{RootCA: 365 * day, IssuingCA: 90 * day, Device: day}
+var yearly = CertificateLifetimes{RootCA: 365 * day, IssuingCA: 90 * day, MeshCA: 90 * day, Device: day}
 
 // renewingMachine is a machine whose setup calls CreateDeviceCA.
 type renewingMachine struct {
@@ -276,6 +276,8 @@ func TestLifetimesLeaveTimeToRenewTheIssuer(t *testing.T) {
 		"the decided ones":    {yearly, true},
 		"exactly a third":     {CertificateLifetimes{RootCA: 9 * day, IssuingCA: 3 * day, Device: day}, true},
 		"issuing CA too long": {CertificateLifetimes{RootCA: 9 * day, IssuingCA: 3*day + 1, Device: day}, false},
+		"mesh CA a third":     {CertificateLifetimes{RootCA: 9 * day, MeshCA: 3 * day}, true},
+		"mesh CA too long":    {CertificateLifetimes{RootCA: 9 * day, MeshCA: 3*day + 1}, false},
 		"device too long":     {CertificateLifetimes{RootCA: 9 * day, IssuingCA: 3 * day, Device: day + 1}, false},
 		"none is set":         {CertificateLifetimes{}, true},
 	} {

@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -142,6 +143,12 @@ func TestTheNetworkReachesOnlyAdoptDevice(t *testing.T) {
 	for name, call := range map[string]func() error{
 		"CreateDeviceCA": func() error {
 			_, err := client.CreateDeviceCA(t.Context(), deviceCARequest(machine.identity))
+			return err
+		},
+		"IssueMeshCA": func() error {
+			_, err := client.IssueMeshCA(t.Context(), &pb.IssueMeshCARequest{
+				CertificateRequestDer: meshRequest(t, ecdsaKey(t, elliptic.P384())),
+			})
 			return err
 		},
 		"GetOwner": func() error {

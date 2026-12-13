@@ -81,8 +81,8 @@ func (s *TrustServer) CreateDeviceCA(
 	}, nil
 }
 
-// serviceFor authorizes the caller of CreateDeviceCA and returns the service for
-// the identity in the request. The first authorized call opens it, and the first one
+// serviceFor authorizes the caller like that of CreateDeviceCA and returns the
+// service for the identity. The first authorized call opens it, and the first one
 // after the key hardware was erased opens another.
 func (s *TrustServer) serviceFor(
 	ctx context.Context,
@@ -130,9 +130,37 @@ func (s *TrustServer) opened() (*Service, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.service == nil {
-		return nil, status.Error(codes.FailedPrecondition, "the device CA has not been created")
+		return nil, translateError(ErrNoDeviceCA)
 	}
 	return s.service, nil
+}
+
+// IssueMeshCA returns the certificate of the mesh's CA and that of the device root
+// CA. After a restart the record says which machine this is, so the call does not
+// wait for CreateDeviceCA, which needs armory.
+func (s *TrustServer) IssueMeshCA(
+	ctx context.Context,
+	req *pb.IssueMeshCARequest,
+) (*pb.IssueMeshCAResponse, error) {
+	service, err := s.opened()
+	if err != nil {
+		record, loadErr := s.config.Store.Load()
+		if loadErr != nil {
+			return nil, translateError(loadErr)
+		}
+		if len(record.ActiveCACertificate) == 0 {
+			return nil, err
+		}
+		service, err = s.serviceFor(ctx, record.Identity)
+		if err != nil {
+			return nil, err
+		}
+	}
+	chain, err := service.IssueMeshCA(ctx, req.GetCertificateRequestDer())
+	if err != nil {
+		return nil, translateError(err)
+	}
+	return &pb.IssueMeshCAResponse{CertificateChainDer: chain}, nil
 }
 
 // AdoptDevice makes the application the owner of a machine that has none. The owner
@@ -330,13 +358,15 @@ func translateError(err error) error {
 	case errors.Is(err, ErrNotAuthorized),
 		errors.Is(err, ErrAuthorizationUnavailable):
 		return status.Error(codes.PermissionDenied, err.Error())
-	case errors.Is(err, ErrMismatchedPublicKey):
+	case errors.Is(err, ErrMismatchedPublicKey),
+		errors.Is(err, ErrCertificateRequest):
 		return status.Error(codes.InvalidArgument, err.Error())
 	case errors.Is(err, ErrRevisionConflict):
 		return status.Error(codes.Aborted, err.Error())
 	case errors.Is(err, ErrReplay):
 		return status.Error(codes.AlreadyExists, err.Error())
 	case errors.Is(err, ErrStaleGeneration),
+		errors.Is(err, ErrNoDeviceCA),
 		errors.Is(err, ErrCertificateLifetimeUnset):
 		return status.Error(codes.FailedPrecondition, err.Error())
 	case errors.Is(err, ErrPublicationUnavailable),
