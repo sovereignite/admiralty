@@ -20,6 +20,8 @@ import (
 	"time"
 
 	libp2pcrypto "github.com/libp2p/go-libp2p/core/crypto"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/sovereignite/armory"
 	"github.com/sovereignite/hull"
@@ -228,7 +230,8 @@ func (p *testPublisher) Publish(
 
 // softwareKeyManager answers like armory, with keys in memory: it applies
 // armory's certificate policy, and keeps what the device root CA signed and
-// returns it from then on. Unlike armory it also signs the federation
+// returns it from then on. Its errors have the codes of armory's server. Unlike
+// armory it also signs the federation
 // cross-certificate, for the tests of Federate.
 type softwareKeyManager struct {
 	keys          map[armory.Role]crypto.Signer
@@ -313,7 +316,7 @@ func (m *softwareKeyManager) IssueCertificate(
 	if request.Profile != profileCrossCertificate {
 		policy := armory.DeviceCertificatePolicy(m.Metadata, m.certificate)
 		if err := policy.AuthorizeCertificate(ctx, request); err != nil {
-			return nil, err
+			return nil, status.Error(codes.PermissionDenied, err.Error())
 		}
 	}
 	var subject armory.Role
@@ -329,7 +332,7 @@ func (m *softwareKeyManager) IssueCertificate(
 			return nil, err
 		}
 		if m.clock.Now().After(certificate.NotAfter) {
-			return nil, armory.ErrCertificateExpired
+			return nil, status.Error(codes.FailedPrecondition, armory.ErrCertificateExpired.Error())
 		}
 		return kept, nil
 	}

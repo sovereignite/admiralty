@@ -284,9 +284,10 @@ func timeToProto(t time.Time) *timestamppb.Timestamp {
 	return timestamppb.New(t)
 }
 
-// translateError maps domain errors to canonical gRPC status codes. The
-// mapping is intentionally conservative: every unmapped error becomes
-// Internal to avoid leaking implementation details.
+// translateError maps domain errors to canonical gRPC status codes. An error
+// that another service answered with keeps that service's code. The mapping is
+// intentionally conservative: every unmapped error becomes Internal to avoid
+// leaking implementation details.
 func translateError(err error) error {
 	switch {
 	case err == nil:
@@ -306,6 +307,9 @@ func translateError(err error) error {
 		errors.Is(err, ErrPublicationSchemaUnavailable):
 		return status.Error(codes.Unavailable, err.Error())
 	default:
+		if answered, ok := status.FromError(err); ok {
+			return answered.Err()
+		}
 		return status.Error(codes.Internal, fmt.Sprintf("trust: %v", err))
 	}
 }

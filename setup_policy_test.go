@@ -429,14 +429,22 @@ func TestCreateDeviceCARenewsOnlyTheMachineCertificate(t *testing.T) {
 		{"device root CA", testLifetimes.RootCA},
 	} {
 		clock.now = testNow.Add(test.after + time.Hour)
-		_, err = service.CreateDeviceCA(t.Context())
-		if !errors.Is(err, ErrCertificateNotValid) || !strings.HasPrefix(err.Error(), test.expired+": ") {
-			t.Errorf("CreateDeviceCA() with an expired %s = %v", test.expired, err)
-		}
-		_, err = openAt(t, local, manager, clock, 1).CreateDeviceCA(t.Context())
-		if !errors.Is(err, armory.ErrCertificateExpired) ||
-			!strings.HasPrefix(err.Error(), test.expired+": ") {
-			t.Errorf("CreateDeviceCA() after a start with an expired %s = %v", test.expired, err)
+		for _, held := range []struct {
+			service *Service
+			message string
+		}{
+			{service, ErrCertificateNotValid.Error()},
+			{openAt(t, local, manager, clock, 1), armory.ErrCertificateExpired.Error()},
+		} {
+			_, err := NewTrustServer(held.service).CreateDeviceCA(
+				t.Context(),
+				&pb.CreateDeviceCARequest{IpnsName: local.CanonicalIPNS, PeerId: local.PeerID},
+			)
+			if message := status.Convert(err).Message(); status.Code(err) != codes.FailedPrecondition ||
+				!strings.HasPrefix(message, test.expired+": ") ||
+				!strings.Contains(message, held.message) {
+				t.Errorf("CreateDeviceCA() with an expired %s = %v", test.expired, err)
+			}
 		}
 	}
 }
