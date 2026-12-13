@@ -31,8 +31,8 @@ var testNow = time.Date(2026, 7, 28, 12, 0, 0, 0, time.UTC)
 
 // testLifetimes differ, so that a mix-up of two of them fails a test.
 var testLifetimes = CertificateLifetimes{
-	RootCA:    72 * time.Hour,
-	IssuingCA: 48 * time.Hour,
+	RootCA:    400 * time.Hour,
+	IssuingCA: 96 * time.Hour,
 	Device:    24 * time.Hour,
 }
 
@@ -237,8 +237,9 @@ type softwareKeyManager struct {
 	keys          map[armory.Role]crypto.Signer
 	kept          map[armory.Role][]byte
 	delay         time.Duration
+	clock         Clock
 	requests      []armory.CertificateRequest
-	signed        int
+	signed        map[armory.Role]int
 	issueErr      error
 	customRole    armory.Role
 	customPurpose armory.KeyPurpose
@@ -254,7 +255,9 @@ func newSoftwareKeyManager(
 		keys: map[armory.Role]crypto.Signer{
 			armory.RoleDeviceIPNSIdentity: devicePrivate,
 		},
-		kept: make(map[armory.Role][]byte),
+		kept:   make(map[armory.Role][]byte),
+		clock:  fixedClock{now: testNow},
+		signed: make(map[armory.Role]int),
 	}
 	for _, role := range []armory.Role{
 		armory.RoleDeviceRootCA,
@@ -322,15 +325,33 @@ func (m *softwareKeyManager) IssueCertificate(
 	}
 	var subject armory.Role
 	switch request.Profile {
-	case armory.ProfileDeviceCA:
+	case armory.ProfileDeviceCA, armory.ProfileDeviceCARenewal:
 		subject = armory.RoleDeviceRootCA
-	case armory.ProfileSubordinateCA:
+	case armory.ProfileSubordinateCA, armory.ProfileSubordinateCARenewal:
 		subject = armory.RoleDeviceIssuingCA
 	}
-	if kept := m.kept[subject]; len(kept) != 0 {
-		return kept, nil
+	kept := m.kept[subject]
+	switch request.Profile {
+	case armory.ProfileDeviceCARenewal, armory.ProfileSubordinateCARenewal:
+		if len(kept) == 0 {
+			return nil, status.Error(codes.FailedPrecondition, armory.ErrNoCertificate.Error())
+		}
+		certificate, err := x509.ParseCertificate(kept)
+		if err != nil {
+			return nil, err
+		}
+		if certificate.NotAfter.Sub(m.clock.Now()) > certificate.NotAfter.Sub(certificate.NotBefore)/3 {
+			return nil, status.Error(codes.FailedPrecondition, armory.ErrRenewalNotDue.Error())
+		}
+		if !request.Template.NotAfter.After(certificate.NotAfter) {
+			return nil, status.Error(codes.PermissionDenied, armory.ErrCertificateDenied.Error())
+		}
+	default:
+		if len(kept) != 0 {
+			return kept, nil
+		}
 	}
-	m.signed++
+	m.signed[request.Role]++
 	encoded, err := x509.CreateCertificate(
 		rand.Reader,
 		request.Template,

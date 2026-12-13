@@ -54,11 +54,13 @@ func run(arguments []string) error {
 	})
 }
 
-// lifetimes are those of the device root CA, the issuing CA and the machine's
-// own certificate. None is decided. Until all three are set, CreateDeviceCA
-// returns an error that names the missing ones and asks armory for nothing:
-// armory keeps the first certificate it signs for a CA.
-var lifetimes admiralty.CertificateLifetimes
+// lifetimes are one year for the device root CA, 90 days for the issuing CA and
+// 24 hours for the machine's own certificate.
+var lifetimes = admiralty.CertificateLifetimes{
+	RootCA:    365 * 24 * time.Hour,
+	IssuingCA: 90 * 24 * time.Hour,
+	Device:    24 * time.Hour,
+}
 
 // openService keeps the trust state in memory. The policy authorizes the calls
 // of the setup process only. The public snapshot builder and the publisher are

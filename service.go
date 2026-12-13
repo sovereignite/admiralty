@@ -15,11 +15,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"math/big"
 	"reflect"
 	"slices"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sovereignite/armory"
@@ -70,7 +72,10 @@ type Service struct {
 	mu        sync.Mutex
 	publishMu sync.Mutex
 	issueMu   sync.Mutex
-	createMu  sync.Mutex
+	// createMu guards lastCreated. created counts the answers of createDeviceCA.
+	createMu    sync.Mutex
+	created     atomic.Uint64
+	lastCreated DeviceCertificates
 
 	config   ServiceConfig
 	opened   bool
@@ -390,13 +395,15 @@ func (s *Service) RevokeTrust(
 }
 
 // InitializeLocalCA gets the certificate of the device root CA from the key
-// manager, which keeps it. It remains disabled unless the injected policy authorizes it.
+// manager, which keeps it, and has it renewed when that is due. It remains
+// disabled unless the injected policy authorizes it.
 func (s *Service) InitializeLocalCA(ctx context.Context) ([]byte, error) {
 	return s.initializeCA(ctx, OperationInitializeCA, armory.RoleDeviceRootCA)
 }
 
 // InitializeIssuingCA gets the certificate of the CA below the device root CA
-// from the key manager, which keeps it. It remains disabled unless the injected policy
+// from the key manager, which keeps it, and has it renewed when that is due. It
+// remains disabled unless the injected policy
 // authorizes it.
 func (s *Service) InitializeIssuingCA(ctx context.Context) ([]byte, error) {
 	return s.initializeCA(ctx, OperationInitializeIssuingCA, armory.RoleDeviceIssuingCA)
@@ -461,19 +468,29 @@ func (s *Service) initializeCA(
 		return nil, err
 	}
 	serial, _ := new(big.Int).SetString(pending.Serial, 10)
-	encoded, err := issueCA(
-		ctx,
-		s.config.KeyManager,
-		s.config.Identity,
-		root,
-		publicKey,
-		serial,
-		pending.NotBefore,
-		pending.NotAfter,
-	)
+	issue := func(renewal bool) (*x509.Certificate, error) {
+		return issueCA(
+			ctx,
+			s.config.KeyManager,
+			s.config.Identity,
+			root,
+			publicKey,
+			serial,
+			pending.NotBefore,
+			pending.NotAfter,
+			renewal,
+		)
+	}
+	// The ordinary request is always the first one: after a renewal whose answer
+	// was lost, armory already keeps the new certificate.
+	certificate, err := issue(false)
+	if err == nil && renewalDue(certificate, now) {
+		certificate, err = issue(true)
+	}
 	if err != nil {
 		return nil, s.burnPending(context.WithoutCancel(ctx), pending.ID, err)
 	}
+	encoded := certificate.Raw
 
 	bookkeepingCtx := context.WithoutCancel(ctx)
 	err = s.finalizePending(
@@ -597,6 +614,13 @@ func (s *Service) IssueLocalMTLSCertificate(ctx context.Context) ([]byte, error)
 			if _, exists := next.Certificates[record.ID]; exists {
 				return errors.New("issued certificate already exists")
 			}
+			// Every call of CreateDeviceCA adds one, so drop those that have ended.
+			// A revocation refers to the record of its certificate.
+			maps.DeleteFunc(next.Certificates, func(_ string, old CertificateRecord) bool {
+				return old.SPIFFEID == record.SPIFFEID &&
+					old.Status == CertificateStatusActive &&
+					completedAt.After(old.NotAfter)
+			})
 			next.Certificates[record.ID] = record
 			return nil
 		},
@@ -644,9 +668,10 @@ func (s *Service) AuthorizeSetup(ctx context.Context) error {
 	return checkIdentityKey(publicKey, s.config.Identity)
 }
 
-// CreateDeviceCA returns the device root CA, the issuing CA below it and the
-// machine's own valid mTLS certificate. It asks the key manager for the two CA
-// certificates on every call, because the issuing CA can have a new key.
+// CreateDeviceCA returns the device root CA, the issuing CA below it and a new
+// mTLS certificate for the machine. The key manager keeps the two CA
+// certificates. One that has passed two thirds of its life is renewed with the
+// same key, the root before the issuing CA.
 func (s *Service) CreateDeviceCA(ctx context.Context) (DeviceCertificates, error) {
 	if err := s.AuthorizeSetup(ctx); err != nil {
 		return DeviceCertificates{}, err
@@ -654,11 +679,15 @@ func (s *Service) CreateDeviceCA(ctx context.Context) (DeviceCertificates, error
 	return s.createDeviceCA(ctx)
 }
 
-// createDeviceCA is CreateDeviceCA after AuthorizeSetup. Calls at the same time
-// wait for each other.
+// createDeviceCA is CreateDeviceCA after AuthorizeSetup. A call that had to wait
+// for another one returns the same answer.
 func (s *Service) createDeviceCA(ctx context.Context) (DeviceCertificates, error) {
+	created := s.created.Load()
 	s.createMu.Lock()
 	defer s.createMu.Unlock()
+	if s.created.Load() != created {
+		return s.lastCreated, nil
+	}
 	root, err := s.InitializeLocalCA(ctx)
 	if err != nil {
 		return DeviceCertificates{}, fmt.Errorf("device root CA: %w", err)
@@ -667,28 +696,13 @@ func (s *Service) createDeviceCA(ctx context.Context) (DeviceCertificates, error
 	if err != nil {
 		return DeviceCertificates{}, fmt.Errorf("issuing CA: %w", err)
 	}
-	current, now, err := s.currentState(ctx)
+	device, err := s.IssueLocalMTLSCertificate(ctx)
 	if err != nil {
-		return DeviceCertificates{}, err
+		return DeviceCertificates{}, fmt.Errorf("device certificate: %w", err)
 	}
-	var device CertificateRecord
-	for _, record := range current.Certificates {
-		if record.SPIFFEID == s.config.Identity.SPIFFEID &&
-			record.Status == CertificateStatusActive &&
-			bytes.Equal(record.IssuerDER, issuing) &&
-			!now.Before(record.NotBefore) &&
-			now.Before(record.NotAfter) &&
-			record.NotAfter.After(device.NotAfter) {
-			device = record
-		}
-	}
-	if len(device.DER) == 0 {
-		device.DER, err = s.IssueLocalMTLSCertificate(ctx)
-		if err != nil {
-			return DeviceCertificates{}, fmt.Errorf("device certificate: %w", err)
-		}
-	}
-	return DeviceCertificates{RootCA: root, IssuingCA: issuing, Device: device.DER}, nil
+	s.lastCreated = DeviceCertificates{RootCA: root, IssuingCA: issuing, Device: device}
+	s.created.Add(1)
+	return s.lastCreated, nil
 }
 
 // Federate creates exactly one directed local-to-remote hub/spoke edge and a
@@ -1149,6 +1163,16 @@ func (s *Service) reserveCertificate(
 	next.Revision++
 	next.NextSerial++
 	next.PendingCertificates[pending.ID] = pending
+	// Every call of CreateDeviceCA applies three grants. One that has expired is
+	// refused for that, so its record is not needed any more.
+	maps.DeleteFunc(next.AppliedGrants, func(_ string, old AppliedGrant) bool {
+		switch old.Operation {
+		case OperationInitializeCA, OperationInitializeIssuingCA, OperationIssueMTLSCertificate:
+			return now.After(old.AppliedAt.Add(s.config.MaximumGrantLifetime))
+		default:
+			return false
+		}
+	})
 	recordAppliedGrant(&next, grant, operation, now)
 	if err := s.commitCandidate(current.Revision, next); err != nil {
 		return PendingCertificate{}, err

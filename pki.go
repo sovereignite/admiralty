@@ -171,11 +171,30 @@ func checkIdentityKey(publicKey crypto.PublicKey, identity DeviceIdentity) error
 	return nil
 }
 
+// renewalDue reports whether a CA certificate has passed two thirds of its life.
+// armory renews none before that.
+func renewalDue(certificate *x509.Certificate, now time.Time) bool {
+	return certificate.NotAfter.Sub(now) <=
+		certificate.NotAfter.Sub(certificate.NotBefore)/3
+}
+
+// checkWithin refuses a certificate that would outlive the one that signs it.
+func checkWithin(notAfter time.Time, issuer *x509.Certificate) error {
+	if notAfter.After(issuer.NotAfter) {
+		return fmt.Errorf(
+			"a certificate until %s would outlive its issuer, which ends at %s",
+			notAfter.UTC().Format(time.RFC3339),
+			issuer.NotAfter.UTC().Format(time.RFC3339),
+		)
+	}
+	return nil
+}
+
 // issueCA returns a certificate signed by the device root CA: the root's own
 // if root is nil, otherwise that of the issuing CA below it. The key manager
-// signs one certificate per key and returns it on every later request, with the
-// serial and validity of the first. So those two may differ from the requested
-// ones.
+// keeps the certificate of a key and returns it on every later request, so its
+// serial and validity may differ from the requested ones. With renewal the key
+// manager signs a new one for the same key.
 func issueCA(
 	ctx context.Context,
 	manager CertificateKeyManager,
@@ -185,7 +204,8 @@ func issueCA(
 	serial *big.Int,
 	notBefore time.Time,
 	notAfter time.Time,
-) ([]byte, error) {
+	renewal bool,
+) (*x509.Certificate, error) {
 	template := &x509.Certificate{
 		SerialNumber: serial,
 		Subject: pkix.Name{
@@ -209,11 +229,20 @@ func issueCA(
 		Parent:           template,
 		SubjectPublicKey: publicKey,
 	}
+	if renewal {
+		request.Profile = armory.ProfileDeviceCARenewal
+	}
 	if root != nil {
+		if err := checkWithin(notAfter, root); err != nil {
+			return nil, err
+		}
 		template.Subject.OrganizationalUnit = []string{string(armory.RoleDeviceIssuingCA)}
 		template.MaxPathLen = 0
 		template.MaxPathLenZero = true
 		request.Profile = armory.ProfileSubordinateCA
+		if renewal {
+			request.Profile = armory.ProfileSubordinateCARenewal
+		}
 		request.Parent = root
 	}
 	encoded, err := manager.IssueCertificate(ctx, request)
@@ -241,7 +270,12 @@ func issueCA(
 	if err := checkNames(certificate, template); err != nil {
 		return nil, fmt.Errorf("the CA certificate does not match the request: %w", err)
 	}
-	return encoded, nil
+	if renewal && (certificate.SerialNumber.Cmp(serial) != 0 ||
+		certificate.NotBefore.Before(notBefore) ||
+		certificate.NotAfter.After(notAfter)) {
+		return nil, errors.New("the CA certificate is not the renewed one")
+	}
+	return certificate, nil
 }
 
 func issueMTLSLeaf(
@@ -254,6 +288,9 @@ func issueMTLSLeaf(
 	notBefore time.Time,
 	notAfter time.Time,
 ) ([]byte, error) {
+	if err := checkWithin(notAfter, parent); err != nil {
+		return nil, err
+	}
 	spiffeURI, err := url.Parse(identity.SPIFFEID)
 	if err != nil {
 		return nil, fmt.Errorf("parse authorized SPIFFE ID: %w", err)

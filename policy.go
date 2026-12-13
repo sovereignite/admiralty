@@ -124,18 +124,20 @@ func (l CertificateLifetimes) check() error {
 }
 
 // Validate refuses lifetimes with which a certificate would outlive the one
-// that signed it. It ignores a lifetime that is not set.
+// that signed it: a CA certificate is renewed in the last third of its life, so
+// everything it signs has to fit into a third. It ignores a lifetime that is not
+// set.
 func (l CertificateLifetimes) Validate() error {
-	if l.RootCA > 0 && l.IssuingCA > l.RootCA {
+	if l.RootCA > 0 && l.IssuingCA > l.RootCA/3 {
 		return fmt.Errorf(
-			"the issuing CA's lifetime of %s is longer than the device root CA's of %s",
+			"the issuing CA's lifetime of %s is longer than a third of the device root CA's of %s",
 			l.IssuingCA,
 			l.RootCA,
 		)
 	}
-	if l.IssuingCA > 0 && l.Device > l.IssuingCA {
+	if l.IssuingCA > 0 && l.Device > l.IssuingCA/3 {
 		return fmt.Errorf(
-			"the device certificate's lifetime of %s is longer than the issuing CA's of %s",
+			"the device certificate's lifetime of %s is longer than a third of the issuing CA's of %s",
 			l.Device,
 			l.IssuingCA,
 		)

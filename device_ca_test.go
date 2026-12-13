@@ -28,7 +28,7 @@ import (
 	pb "github.com/sovereignite/signal/v1"
 )
 
-func TestCreateDeviceCACreatesOnceAndReturnsTheSameCertificates(t *testing.T) {
+func TestCreateDeviceCAKeepsTheCAsAndRenewsTheMachineCertificate(t *testing.T) {
 	local, localPrivate := testIdentity(t)
 	manager := newSoftwareKeyManager(t, localPrivate)
 	policy := AuthorizationPolicyFunc(func(
@@ -89,12 +89,16 @@ func TestCreateDeviceCACreatesOnceAndReturnsTheSameCertificates(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(first.GetCaCertificateDer(), second.GetCaCertificateDer()) ||
-		!bytes.Equal(first.GetIssuingCaCertificateDer(), second.GetIssuingCaCertificateDer()) ||
-		!bytes.Equal(first.GetDeviceCertificateDer(), second.GetDeviceCertificateDer()) {
-		t.Fatal("the second call returned other certificates")
+		!bytes.Equal(first.GetIssuingCaCertificateDer(), second.GetIssuingCaCertificateDer()) {
+		t.Fatal("the second call returned other CA certificates")
 	}
-	if opens != 1 || manager.signed != 3 {
-		t.Fatalf("opened %d times, signed %d certificates", opens, manager.signed)
+	if bytes.Equal(first.GetDeviceCertificateDer(), second.GetDeviceCertificateDer()) {
+		t.Fatal("the second call returned the same machine certificate")
+	}
+	if opens != 1 ||
+		manager.signed[armory.RoleDeviceRootCA] != 2 ||
+		manager.signed[armory.RoleDeviceIssuingCA] != 2 {
+		t.Fatalf("opened %d times, signed %v", opens, manager.signed)
 	}
 
 	other, _ := testIdentity(t)
@@ -237,7 +241,7 @@ func TestAnErrorOfArmoryIsNotTheCallersMistake(t *testing.T) {
 func TestCreateDeviceCAAnswersCallsAtTheSameTime(t *testing.T) {
 	local, localPrivate := testIdentity(t)
 	manager := newSoftwareKeyManager(t, localPrivate)
-	manager.delay = 5 * time.Millisecond
+	manager.delay = 100 * time.Millisecond
 	server := setupServer(manager)
 	setup := callerContext(&net.UnixAddr{Net: "unix"})
 	responses := make([]*pb.CreateDeviceCAResponse, 8)
@@ -315,7 +319,7 @@ func TestIssueLocalMTLSCertificateRefusesForeignNames(t *testing.T) {
 	local, localPrivate := testIdentity(t)
 	manager := newSoftwareKeyManager(t, localPrivate)
 	clock := &movingClock{now: testNow}
-	good, err := openAt(t, local, manager, clock, 1).CreateDeviceCA(t.Context())
+	good, err := openAt(t, local, manager, clock, 1, testLifetimes).CreateDeviceCA(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +341,7 @@ func TestIssueLocalMTLSCertificateRefusesForeignNames(t *testing.T) {
 	} {
 		// The answer has to carry the serial of the request.
 		answering := &leafAnswering{softwareKeyManager: manager, change: change, parent: issuing}
-		service := openAt(t, local, answering, clock, 1)
+		service := openAt(t, local, answering, clock, 1, testLifetimes)
 		if _, err := service.InitializeLocalCA(t.Context()); err != nil {
 			t.Fatal(err)
 		}

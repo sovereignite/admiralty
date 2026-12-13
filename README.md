@@ -28,14 +28,19 @@ error of `armory` has the code `Internal` and starts with `armory:` and the code
 device, and `SetupPolicy` refuses them.
 
 The lifetimes of the three certificates are separate values, `lifetimes` in
-`cmd/admiralty/main.go`. None is set, so the call returns
-`ErrCertificateLifetimeUnset` with the names of the missing ones, before it asks
-`armory` for anything. The program does not start with a lifetime longer than that
-of the certificate above it.
+`cmd/admiralty/main.go`: 365 days for the device root CA, 90 days for the issuing
+CA, 24 hours for the machine's own. The program does not start with a lifetime
+longer than a third of that of the certificate above it.
+
+The machine renews all three by calling `CreateDeviceCA` again. Every call returns
+a new certificate for the machine. A CA certificate that has passed two thirds of
+its life is renewed with the same key, the root first; otherwise `armory` returns
+the one it keeps and the root key signs nothing. Because the keys and names stay,
+a certificate signed before a renewal is also valid under the renewed CA. A machine
+that was off for longer than a CA certificate's life renews it with the next call.
 
 The program writes no files: its record lives as long as the process. `armory`
-keeps the two CA certificates and returns them after every start; only the
-machine's own certificate is new then, and after it has expired.
+keeps the two CA certificates and returns them after every start.
 
 Sibling modules
 [`github.com/sovereignite/armory`](https://github.com/sovereignite/armory),

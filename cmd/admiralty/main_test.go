@@ -78,10 +78,10 @@ func TestCreateDeviceCANamesTheMissingLifetime(t *testing.T) {
 		lifetimes admiralty.CertificateLifetimes
 		missing   string
 	}{
-		{lifetimes, "device root CA, issuing CA, device certificate"},
-		{admiralty.CertificateLifetimes{IssuingCA: time.Hour, Device: time.Hour}, "device root CA"},
-		{admiralty.CertificateLifetimes{RootCA: time.Hour, Device: time.Hour}, "issuing CA"},
-		{admiralty.CertificateLifetimes{RootCA: time.Hour, IssuingCA: time.Hour}, "device certificate"},
+		{admiralty.CertificateLifetimes{}, "device root CA, issuing CA, device certificate"},
+		{admiralty.CertificateLifetimes{IssuingCA: lifetimes.IssuingCA, Device: lifetimes.Device}, "device root CA"},
+		{admiralty.CertificateLifetimes{RootCA: lifetimes.RootCA, Device: lifetimes.Device}, "issuing CA"},
+		{admiralty.CertificateLifetimes{RootCA: lifetimes.RootCA, IssuingCA: lifetimes.IssuingCA}, "device certificate"},
 	} {
 		err := createDeviceCA(ctx, t, test.lifetimes)
 		if status.Code(err) != codes.FailedPrecondition ||

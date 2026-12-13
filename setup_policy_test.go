@@ -323,6 +323,7 @@ func openAt(
 	manager CertificateKeyManager,
 	clock Clock,
 	nextSerial uint64,
+	lifetimes CertificateLifetimes,
 ) *Service {
 	t.Helper()
 	store := NewMemoryStore()
@@ -342,16 +343,16 @@ func openAt(
 			intent AuthorizationIntent,
 		) (AuthorizationGrant, error) {
 			return AuthorizationGrant{
-				GrantID:              "grant_" + string(intent.Operation) + clock.Now().Format("_20060102150405"),
+				GrantID:              rand.Text(),
 				ExpectedRevision:     intent.CurrentRevision,
 				ExpiresAt:            clock.Now().Add(time.Minute),
 				CertificateNotBefore: clock.Now(),
-				CertificateNotAfter:  clock.Now().Add(testLifetimes.of(intent.Operation)),
+				CertificateNotAfter:  clock.Now().Add(lifetimes.of(intent.Operation)),
 			}, nil
 		}),
 		Clock:                       clock,
 		MaximumGrantLifetime:        10 * time.Minute,
-		MaximumCertificateLifetimes: testLifetimes,
+		MaximumCertificateLifetimes: lifetimes,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -368,12 +369,12 @@ func TestCreateDeviceCAAcceptsKeptCertificatesWithHigherSerials(t *testing.T) {
 	local, localPrivate := testIdentity(t)
 	manager := newSoftwareKeyManager(t, localPrivate)
 	clock := &movingClock{now: testNow}
-	first, err := openAt(t, local, manager, clock, 1_000_000).CreateDeviceCA(t.Context())
+	first, err := openAt(t, local, manager, clock, 1_000_000, testLifetimes).CreateDeviceCA(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	clock.now = clock.now.Add(time.Hour)
-	service := openAt(t, local, manager, clock, 1)
+	service := openAt(t, local, manager, clock, 1, testLifetimes)
 	second, err := service.CreateDeviceCA(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -387,31 +388,6 @@ func TestCreateDeviceCAAcceptsKeptCertificatesWithHigherSerials(t *testing.T) {
 	}
 	if len(snapshot.PendingCertificates) != 0 || len(snapshot.BurnedSerials) != 0 {
 		t.Fatalf("pending = %v, burned = %v", snapshot.PendingCertificates, snapshot.BurnedSerials)
-	}
-}
-
-func TestCreateDeviceCARenewsOnlyTheMachineCertificate(t *testing.T) {
-	t.Parallel()
-
-	local, localPrivate := testIdentity(t)
-	manager := newSoftwareKeyManager(t, localPrivate)
-	clock := &movingClock{now: testNow}
-	service := openAt(t, local, manager, clock, 1)
-	first, err := service.CreateDeviceCA(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	clock.now = testNow.Add(testLifetimes.Device + time.Hour)
-	second, err := service.CreateDeviceCA(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(first.RootCA, second.RootCA) || !bytes.Equal(first.IssuingCA, second.IssuingCA) {
-		t.Fatal("an expired machine certificate changed the CA certificates")
-	}
-	if bytes.Equal(first.Device, second.Device) {
-		t.Fatal("the expired machine certificate was returned again")
 	}
 }
 
@@ -441,7 +417,7 @@ func TestCreateDeviceCARefusesAKeptCertificateThatDoesNotFit(t *testing.T) {
 	other, _ := testIdentity(t)
 	manager := newSoftwareKeyManager(t, localPrivate)
 	clock := &movingClock{now: testNow}
-	good, err := openAt(t, local, manager, clock, 1).CreateDeviceCA(t.Context())
+	good, err := openAt(t, local, manager, clock, 1, testLifetimes).CreateDeviceCA(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -508,7 +484,7 @@ func TestCreateDeviceCARefusesAKeptCertificateThatDoesNotFit(t *testing.T) {
 				t.Fatal(err)
 			}
 			answering := answeringKeyManager{manager, ca.profile, answer}
-			service := openAt(t, local, answering, clock, 1)
+			service := openAt(t, local, answering, clock, 1, testLifetimes)
 			// Take the issuing CA step alone: the test's answer is not the
 			// certificate the software key manager checks the next request with.
 			got, err := service.InitializeLocalCA(t.Context())
