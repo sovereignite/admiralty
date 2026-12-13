@@ -10,6 +10,9 @@ var (
 	// ErrAuthorizationUnavailable means no authority-approved policy was
 	// injected. The operation must remain disabled.
 	ErrAuthorizationUnavailable = errors.New("trust authorization policy is unavailable")
+	// ErrCertificateLifetimeUnset means no lifetime is configured for the
+	// certificate the call has to create.
+	ErrCertificateLifetimeUnset = errors.New("the lifetime of the device CA and device certificates is not set")
 	// ErrPublicationUnavailable means no public-only publication boundary was
 	// injected.
 	ErrPublicationUnavailable = errors.New("public trust-state publisher is unavailable")

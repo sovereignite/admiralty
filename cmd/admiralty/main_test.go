@@ -7,7 +7,9 @@ package main
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/sovereignite/signal/socket"
 	pb "github.com/sovereignite/signal/v1"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 )
 
@@ -31,22 +34,54 @@ func TestRunRejectsArguments(t *testing.T) {
 	}
 }
 
-func TestCreateDeviceCAReturnsTheMissingPolicy(t *testing.T) {
-	directory := t.TempDir()
-	if err := os.Chmod(directory, 0o700); err != nil {
-		t.Fatal(err)
-	}
+func createDeviceCA(ctx context.Context) error {
 	server := admiralty.NewTrustServerForSetup(
 		func(ctx context.Context, identity admiralty.DeviceIdentity) (*admiralty.Service, error) {
-			return openService(ctx, identity, nil, directory)
+			return openService(ctx, identity, nil)
 		},
 	)
-	_, err := server.CreateDeviceCA(t.Context(), &pb.CreateDeviceCARequest{
+	_, err := server.CreateDeviceCA(ctx, &pb.CreateDeviceCARequest{
 		IpnsName: galley.CanonicalTestVectorIPNS,
 		PeerId:   galley.CanonicalTestVectorPeerID,
 	})
-	if status.Code(err) != codes.PermissionDenied ||
-		!strings.Contains(err.Error(), admiralty.ErrAuthorizationUnavailable.Error()) {
+	return err
+}
+
+func TestCreateDeviceCAReturnsTheMissingLifetime(t *testing.T) {
+	ctx := peer.NewContext(t.Context(), &peer.Peer{Addr: &net.UnixAddr{Net: "unix"}})
+	err := createDeviceCA(ctx)
+	if status.Code(err) != codes.FailedPrecondition ||
+		!strings.Contains(err.Error(), admiralty.ErrCertificateLifetimeUnset.Error()) {
 		t.Fatalf("CreateDeviceCA() = %v", err)
+	}
+}
+
+func TestCreateDeviceCADeniesACallerOffTheSocket(t *testing.T) {
+	if err := createDeviceCA(t.Context()); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("CreateDeviceCA() = %v, want PermissionDenied", err)
+	}
+}
+
+// SetupPolicy relies on the socket unit to keep everyone but root out.
+func TestSocketUnitAdmitsOnlyRoot(t *testing.T) {
+	unit, err := os.ReadFile("../../os/systemd/sovereignite-admiralty.socket")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listens, modes []string
+	for line := range strings.Lines(string(unit)) {
+		line = strings.TrimSpace(line)
+		if value, ok := strings.CutPrefix(line, "ListenStream="); ok {
+			listens = append(listens, value)
+		}
+		if value, ok := strings.CutPrefix(line, "SocketMode="); ok {
+			modes = append(modes, value)
+		}
+		if strings.HasPrefix(line, "SocketUser=") || strings.HasPrefix(line, "SocketGroup=") {
+			t.Errorf("the socket has another owner than root: %s", line)
+		}
+	}
+	if !slices.Equal(listens, []string{socket.Path("admiralty")}) || !slices.Equal(modes, []string{"0600"}) {
+		t.Fatalf("ListenStream = %v, SocketMode = %v", listens, modes)
 	}
 }

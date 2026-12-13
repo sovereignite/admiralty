@@ -297,7 +297,8 @@ func translateError(err error) error {
 		return status.Error(codes.Aborted, err.Error())
 	case errors.Is(err, ErrReplay):
 		return status.Error(codes.AlreadyExists, err.Error())
-	case errors.Is(err, ErrStaleGeneration):
+	case errors.Is(err, ErrStaleGeneration),
+		errors.Is(err, ErrCertificateLifetimeUnset):
 		return status.Error(codes.FailedPrecondition, err.Error())
 	case errors.Is(err, ErrPublicationUnavailable),
 		errors.Is(err, ErrPublicationSchemaUnavailable):

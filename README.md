@@ -9,13 +9,19 @@ store of node identities and their authorization state: it derives a stable peer
 identity from a TPM 2.0 key, issues and verifies identity records and authorization
 grants with domain-separated signatures, runs a CA over the node's trust domain,
 enforces mTLS and role policies, and records relationships and uncertain-revocation
-events to disk with strict directory-permission checks. `cmd/admiralty`
+events. `cmd/admiralty`
 answers the `sovereignite.v1.Trust` calls on `/run/sovereignite/admiralty.sock`;
 systemd listens on that socket and starts the program on the first call.
 `CreateDeviceCA` gets the machine's IPNS name and peer ID in the request and
 returns the device CA and the machine's own certificate. The program asks the
 `armory` service for keys and certificates over its socket and never opens the
 TPM.
+
+`SetupPolicy` authorizes `CreateDeviceCA` and nothing else, for a caller on that
+socket; the socket unit admits root alone. The lifetimes of the two certificates
+are not set, so the call returns `ErrCertificateLifetimeUnset`. The program writes
+no files: its record lives as long as the process, and after a start
+`CreateDeviceCA` has new certificates made for the same keys.
 
 Sibling modules
 [`github.com/sovereignite/armory`](https://github.com/sovereignite/armory),

@@ -37,6 +37,43 @@ type Store interface {
 	Commit(expectedRevision uint64, next Snapshot) error
 }
 
+// MemoryStore keeps the snapshot for as long as the process runs. It writes no
+// file.
+type MemoryStore struct {
+	mu       sync.Mutex
+	snapshot Snapshot
+}
+
+// NewMemoryStore returns an empty revision-zero store.
+func NewMemoryStore() *MemoryStore {
+	return &MemoryStore{snapshot: emptySnapshot()}
+}
+
+// Load returns a deep copy of the snapshot.
+func (s *MemoryStore) Load() (Snapshot, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return cloneSnapshot(s.snapshot), nil
+}
+
+// Commit replaces the snapshot only when its revision equals expectedRevision
+// and next advances it by exactly one.
+func (s *MemoryStore) Commit(expectedRevision uint64, next Snapshot) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.snapshot.Revision != expectedRevision {
+		return ErrRevisionConflict
+	}
+	if next.Revision != expectedRevision+1 {
+		return errors.New("trust state commit must advance the revision by one")
+	}
+	if err := validateSnapshot(next); err != nil {
+		return fmt.Errorf("validate next trust state: %w", err)
+	}
+	s.snapshot = cloneSnapshot(next)
+	return nil
+}
+
 // FileStore persists one owner-only, bounded JSON snapshot and a monotonic
 // digest/revision anchor using same-directory temporary files, fsync, atomic
 // rename, and directory fsync. An advisory lock plus revision comparison

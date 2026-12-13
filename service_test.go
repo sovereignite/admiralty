@@ -14,6 +14,7 @@ import (
 	"crypto/x509/pkix"
 	"errors"
 	"math/big"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -336,6 +337,11 @@ func TestFailedTPMIssuanceBurnsDurablyReservedSerial(t *testing.T) {
 		policy,
 		nil,
 	)
+	opened, err := service.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reserved := strconv.FormatUint(opened.NextSerial, 10)
 	if _, err := service.InitializeLocalCA(context.Background()); err == nil {
 		t.Fatal("InitializeLocalCA succeeded after TPM failure")
 	}
@@ -343,7 +349,7 @@ func TestFailedTPMIssuanceBurnsDurablyReservedSerial(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snapshot.NextSerial != 2 ||
+	if snapshot.NextSerial != opened.NextSerial+1 ||
 		len(snapshot.PendingCertificates) != 0 ||
 		len(snapshot.BurnedSerials) != 1 {
 		t.Fatalf(
@@ -353,8 +359,8 @@ func TestFailedTPMIssuanceBurnsDurablyReservedSerial(t *testing.T) {
 			len(snapshot.BurnedSerials),
 		)
 	}
-	if _, burned := snapshot.BurnedSerials["1"]; !burned {
-		t.Fatal("failed issuance did not burn reserved serial 1")
+	if _, burned := snapshot.BurnedSerials[reserved]; !burned {
+		t.Fatalf("failed issuance did not burn reserved serial %s", reserved)
 	}
 	if len(snapshot.Outbox) != 1 {
 		t.Fatalf("failed issuance outbox count = %d, want 1", len(snapshot.Outbox))
@@ -366,9 +372,9 @@ func TestFailedTPMIssuanceBurnsDurablyReservedSerial(t *testing.T) {
 		t.Fatalf("failed issuance public views = %#v", views)
 	}
 	revocation := views[0].Revocations[0]
-	if revocation.StatusID != uncertainRevocationID(local.TrustDomain, "1") ||
+	if revocation.StatusID != uncertainRevocationID(local.TrustDomain, reserved) ||
 		revocation.CertificateID != "" ||
-		revocation.Serial != "1" ||
+		revocation.Serial != reserved ||
 		revocation.Kind != RevocationKindUncertain ||
 		len(revocation.CertificateDER) != 0 {
 		t.Fatalf("failed issuance public revocation = %#v", revocation)
@@ -423,7 +429,7 @@ func TestOpenPublishesCrashRecoveredPendingSerialAsUncertain(t *testing.T) {
 	if err := validateSnapshot(snapshot); err != nil {
 		t.Fatal(err)
 	}
-	store := newMemoryStore()
+	store := NewMemoryStore()
 	store.snapshot = cloneSnapshot(snapshot)
 	service, builder, _ := newTestServiceOnStore(
 		t,
@@ -639,7 +645,7 @@ func TestCommitConflictResyncsAcrossMultipleSharedStoreRevisions(t *testing.T) {
 	local, _ := testIdentity(t)
 	firstOwner, firstOwnerPrivate := testIdentity(t)
 	secondPrincipal, secondPrincipalPrivate := testIdentity(t)
-	store := newMemoryStore()
+	store := NewMemoryStore()
 	firstPolicy := AuthorizationPolicyFunc(func(
 		_ context.Context,
 		intent AuthorizationIntent,
@@ -953,7 +959,7 @@ func TestConcurrentAdoptionConflictsAreDetected(t *testing.T) {
 	local, _ := testIdentity(t)
 	first, firstPrivate := testIdentity(t)
 	second, secondPrivate := testIdentity(t)
-	store := newMemoryStore()
+	store := NewMemoryStore()
 	policy := AuthorizationPolicyFunc(func(
 		_ context.Context,
 		intent AuthorizationIntent,
@@ -1235,7 +1241,7 @@ func TestConcurrentRevokeAndAdoptConflict(t *testing.T) {
 	local, _ := testIdentity(t)
 	owner, ownerPrivate := testIdentity(t)
 	admin, adminPrivate := testIdentity(t)
-	store := newMemoryStore()
+	store := NewMemoryStore()
 	callCount := 0
 	var mu sync.Mutex
 	policy := AuthorizationPolicyFunc(func(
@@ -1295,7 +1301,7 @@ func TestOpenRejectsMismatchedIdentity(t *testing.T) {
 
 	local, _ := testIdentity(t)
 	other, _ := testIdentity(t)
-	store := newMemoryStore()
+	store := NewMemoryStore()
 	store.snapshot = emptySnapshot()
 	store.snapshot.Identity = other
 	store.snapshot.Revision = 1

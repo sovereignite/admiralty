@@ -13,7 +13,6 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 	"time"
 
@@ -43,37 +42,29 @@ func run(arguments []string) error {
 		return err
 	}
 	defer func() { _ = keys.Close() }()
-	stateDirectory, err := os.MkdirTemp("", "sovereignite-trust-state-*")
-	if err != nil {
-		return fmt.Errorf("create trust state directory: %w", err)
-	}
-	defer func() { _ = os.RemoveAll(stateDirectory) }()
-
 	return socket.Serve(ctx, func(server *grpc.Server) {
 		pb.RegisterTrustServer(server, admiralty.NewTrustServerForSetup(
 			func(ctx context.Context, identity admiralty.DeviceIdentity) (*admiralty.Service, error) {
-				return openService(ctx, identity, armory.NewClient(keys), stateDirectory)
+				return openService(ctx, identity, armory.NewClient(keys))
 			},
 		))
 	})
 }
 
-// openService leaves the authorization policy, the public snapshot builder and
-// the publisher unset: every operation that needs one returns its error.
+// openService keeps the trust state in memory. The policy authorizes the calls
+// of the setup process only. The lifetimes of the two certificates, the public
+// snapshot builder and the publisher are unset: every operation that needs one
+// returns its error.
 func openService(
 	ctx context.Context,
 	identity admiralty.DeviceIdentity,
 	keys admiralty.CertificateKeyManager,
-	stateDirectory string,
 ) (*admiralty.Service, error) {
-	store, err := admiralty.NewFileStore(filepath.Join(stateDirectory, "state.json"))
-	if err != nil {
-		return nil, fmt.Errorf("open trust state: %w", err)
-	}
 	service, err := admiralty.NewService(admiralty.ServiceConfig{
 		Identity:                   identity,
-		Store:                      store,
+		Store:                      admiralty.NewMemoryStore(),
 		KeyManager:                 keys,
+		Policy:                     admiralty.SetupPolicy{},
 		MaximumGrantLifetime:       10 * time.Minute,
 		MaximumCertificateLifetime: 24 * time.Hour,
 	})

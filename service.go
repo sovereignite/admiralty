@@ -5,10 +5,13 @@
 package admiralty
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -96,7 +99,9 @@ func NewService(config ServiceConfig) (*Service, error) {
 }
 
 // Open loads and validates durable state. First open atomically binds the
-// state root to the configured lifetime identity.
+// state root to the configured lifetime identity and picks the first serial at
+// random: the CA key outlives the state, so counting from one again would give
+// two certificates of the same CA one serial.
 func (s *Service) Open(ctx context.Context) error {
 	if ctx == nil {
 		return errors.New("trust open context is required")
@@ -127,6 +132,7 @@ func (s *Service) Open(ctx context.Context) error {
 			next := cloneSnapshot(snapshot)
 			next.Identity = s.config.Identity
 			next.Revision = 1
+			next.NextSerial = randomFirstSerial()
 			if err := s.config.Store.Commit(0, next); err != nil {
 				if !errors.Is(err, ErrRevisionConflict) {
 					return fmt.Errorf("initialize trust state: %w", err)
@@ -152,7 +158,7 @@ func (s *Service) Open(ctx context.Context) error {
 				next.BurnedSerials[pending.Serial] = now
 				delete(next.PendingCertificates, id)
 			}
-			if err := s.attachPublicOutbox(ctx, &next, now); err != nil {
+			if err := s.attachIssuanceOutbox(ctx, &next, now); err != nil {
 				return fmt.Errorf("publish uncertain certificate serials: %w", err)
 			}
 			if err := s.config.Store.Commit(snapshot.Revision, next); err != nil {
@@ -340,8 +346,9 @@ func (s *Service) RevokeTrust(
 }
 
 // InitializeLocalCA creates the device-local CA only through the TPM-backed
-// Key Manager boundary. It remains disabled unless the injected policy and
-// public schema builder authorize the unresolved production hierarchy.
+// Key Manager boundary. It remains disabled unless the injected policy
+// authorizes it. An expired CA certificate is replaced by a new one for the
+// same key.
 func (s *Service) InitializeLocalCA(ctx context.Context) ([]byte, error) {
 	s.issueMu.Lock()
 	defer s.issueMu.Unlock()
@@ -352,7 +359,7 @@ func (s *Service) InitializeLocalCA(ctx context.Context) ([]byte, error) {
 	if len(current.PendingCertificates) != 0 {
 		return nil, errors.New("uncertain certificate issuance requires recovery")
 	}
-	if len(current.ActiveCACertificate) != 0 {
+	if certificateCurrent(current.ActiveCACertificate, now) {
 		return nil, errors.New("device-local CA is already initialized")
 	}
 	grant, err := s.callPolicy(ctx, AuthorizationIntent{
@@ -405,14 +412,14 @@ func (s *Service) InitializeLocalCA(ctx context.Context) ([]byte, error) {
 		bookkeepingCtx,
 		pending.ID,
 		func(next *Snapshot, _ PendingCertificate, completedAt time.Time) error {
-			if len(next.ActiveCACertificate) != 0 {
+			if !bytes.Equal(next.ActiveCACertificate, current.ActiveCACertificate) {
 				return errors.New("device-local CA was initialized concurrently")
 			}
 			next.ActiveCACertificate = slices.Clone(encoded)
 			next.ActiveCAID = certificateID(encoded)
 			next.Bundles[s.config.Identity.TrustDomain] = TrustBundleRecord{
 				TrustDomain:    s.config.Identity.TrustDomain,
-				Generation:     1,
+				Generation:     next.Bundles[s.config.Identity.TrustDomain].Generation + 1,
 				CACertificates: [][]byte{slices.Clone(encoded)},
 				UpdatedAt:      completedAt,
 			}
@@ -536,15 +543,15 @@ func (s *Service) IssueLocalMTLSCertificate(ctx context.Context) ([]byte, error)
 	return slices.Clone(encoded), nil
 }
 
-// CreateDeviceCA returns the active device CA and the machine's own valid mTLS
-// certificate, and creates the ones that do not exist.
+// CreateDeviceCA returns the valid device CA and the machine's own valid mTLS
+// certificate, and creates the ones that do not exist or have expired.
 func (s *Service) CreateDeviceCA(ctx context.Context) ([]byte, []byte, error) {
 	current, now, err := s.currentState(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
 	ca := current.ActiveCACertificate
-	if len(ca) == 0 {
+	if !certificateCurrent(ca, now) {
 		ca, err = s.InitializeLocalCA(ctx)
 		if err != nil {
 			return nil, nil, fmt.Errorf("create device CA: %w", err)
@@ -607,6 +614,9 @@ func (s *Service) Federate(
 	}
 	if len(current.ActiveCACertificate) == 0 {
 		return FederationRecord{}, errors.New("device-local CA is not initialized")
+	}
+	if isNil(s.config.PublicSnapshotBuilder) {
+		return FederationRecord{}, ErrPublicationSchemaUnavailable
 	}
 	if isNil(s.config.KeyManager) {
 		return FederationRecord{}, errors.New(
@@ -1036,7 +1046,7 @@ func (s *Service) finalizePending(
 		if err := apply(&next, pending, now); err != nil {
 			return err
 		}
-		if err := s.attachPublicOutbox(ctx, &next, now); err != nil {
+		if err := s.attachIssuanceOutbox(ctx, &next, now); err != nil {
 			return err
 		}
 		err = s.commitCandidate(current.Revision, next)
@@ -1068,7 +1078,7 @@ func (s *Service) burnPending(
 		next.Revision++
 		delete(next.PendingCertificates, pendingID)
 		next.BurnedSerials[pending.Serial] = now
-		if err := s.attachPublicOutbox(ctx, &next, now); err != nil {
+		if err := s.attachIssuanceOutbox(ctx, &next, now); err != nil {
 			return errors.Join(operationErr, err)
 		}
 		err = s.commitCandidate(current.Revision, next)
@@ -1080,6 +1090,20 @@ func (s *Service) burnPending(
 		}
 	}
 	return errors.Join(operationErr, ErrRevisionConflict)
+}
+
+// attachIssuanceOutbox queues the public snapshot that contains a new
+// certificate. Without a builder nothing is queued: the certificate is for the
+// caller, and every later public snapshot contains it.
+func (s *Service) attachIssuanceOutbox(
+	ctx context.Context,
+	next *Snapshot,
+	now time.Time,
+) error {
+	if isNil(s.config.PublicSnapshotBuilder) {
+		return nil
+	}
+	return s.attachPublicOutbox(ctx, next, now)
 }
 
 func (s *Service) attachPublicOutbox(
@@ -1377,6 +1401,22 @@ func uncertainRevocationID(trustDomain, serial string) string {
 	writeDigestField(digest, []byte(trustDomain))
 	writeDigestField(digest, []byte(serial))
 	return hex.EncodeToString(digest.Sum(nil))
+}
+
+// randomFirstSerial returns a positive serial that leaves at least 2^63 more
+// to count through.
+func randomFirstSerial() uint64 {
+	var random [8]byte
+	_, _ = rand.Read(random[:]) // never returns an error
+	return binary.BigEndian.Uint64(random[:])>>1 + 1
+}
+
+// certificateCurrent reports whether encoded is a certificate valid at now.
+func certificateCurrent(encoded []byte, now time.Time) bool {
+	certificate, err := x509.ParseCertificate(encoded)
+	return err == nil &&
+		!now.Before(certificate.NotBefore) &&
+		!now.After(certificate.NotAfter)
 }
 
 func isNil(value any) bool {

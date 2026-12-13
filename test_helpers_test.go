@@ -131,37 +131,6 @@ func testTLSState(
 	}
 }
 
-type memoryStore struct {
-	mu       sync.Mutex
-	snapshot Snapshot
-}
-
-func newMemoryStore() *memoryStore {
-	return &memoryStore{snapshot: emptySnapshot()}
-}
-
-func (s *memoryStore) Load() (Snapshot, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return cloneSnapshot(s.snapshot), nil
-}
-
-func (s *memoryStore) Commit(expected uint64, next Snapshot) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.snapshot.Revision != expected {
-		return ErrRevisionConflict
-	}
-	if next.Revision != expected+1 {
-		return errors.New("invalid next revision")
-	}
-	if err := validateSnapshot(next); err != nil {
-		return err
-	}
-	s.snapshot = cloneSnapshot(next)
-	return nil
-}
-
 type testBuilder struct {
 	mu    sync.Mutex
 	views []PublicStateView
@@ -335,9 +304,9 @@ func newTestService(
 	manager CertificateKeyManager,
 	policy AuthorizationPolicy,
 	material FederationMaterialProvider,
-) (*Service, *memoryStore, *testBuilder, *testPublisher) {
+) (*Service, *MemoryStore, *testBuilder, *testPublisher) {
 	t.Helper()
-	store := newMemoryStore()
+	store := NewMemoryStore()
 	service, builder, publisher := newTestServiceOnStore(
 		t,
 		identity,
