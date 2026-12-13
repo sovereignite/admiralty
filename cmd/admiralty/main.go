@@ -29,13 +29,15 @@ import (
 const recordPath = "/var/lib/sovereignite/admiralty/trust.json"
 
 func main() {
-	if err := run(os.Args[1:]); err != nil {
+	if err := run(os.Args[1:], recordPath); err != nil {
 		slog.Error("trust service stopped", "error", err)
 		os.Exit(1)
 	}
 }
 
-func run(arguments []string) error {
+// run answers calls until the program is told to stop. It keeps the record in the
+// file at path.
+func run(arguments []string, path string) error {
 	if len(arguments) != 0 {
 		return fmt.Errorf("unexpected arguments: %v", arguments)
 	}
@@ -50,7 +52,7 @@ func run(arguments []string) error {
 		return err
 	}
 	defer func() { _ = keys.Close() }()
-	record, err := admiralty.NewFileStore(recordPath)
+	record, err := admiralty.NewFileStore(path)
 	if err != nil {
 		return err
 	}

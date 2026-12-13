@@ -9,10 +9,12 @@ import (
 	"errors"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -28,14 +30,129 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
+// recordVariable makes the test binary run as the program, with its record in the
+// file the variable names.
+const recordVariable = "ADMIRALTY_TEST_RECORD"
+
+func TestMain(m *testing.M) {
+	record := os.Getenv(recordVariable)
+	if record == "" {
+		os.Exit(m.Run())
+	}
+	// systemd sets LISTEN_PID between fork and exec; a Go parent cannot.
+	if err := os.Setenv("LISTEN_PID", strconv.Itoa(os.Getpid())); err != nil {
+		panic(err)
+	}
+	if err := run(nil, record); err != nil {
+		panic(err)
+	}
+}
+
+// commitOwner writes a record with an owner to the file at path and returns the
+// owner. The machine's own SPIFFE ID stands in for that of the user's application.
+func commitOwner(t *testing.T, path string) string {
+	t.Helper()
+	identity, err := admiralty.DeriveDeviceIdentity(
+		galley.CanonicalTestVectorIPNS,
+		galley.CanonicalTestVectorPeerID,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := admiralty.NewMemoryStore().Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	relationship := admiralty.RelationshipRecord{
+		ID:                strings.Repeat("a", 64),
+		TargetPeerID:      identity.PeerID,
+		PrincipalSPIFFEID: identity.SPIFFEID,
+		Role:              admiralty.OwnershipRoleOwner,
+		Phase:             admiralty.RelationshipPhaseAuthorized,
+		Generation:        1,
+		EstablishedAt:     now,
+		UpdatedAt:         now,
+	}
+	record.Revision = 1
+	record.Identity = identity
+	record.Relationships[relationship.ID] = relationship
+	store, err := admiralty.NewFileStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Commit(0, record); err != nil {
+		t.Fatal(err)
+	}
+	return relationship.PrincipalSPIFFEID
+}
+
+// ownerFromProgram starts the program, asks it for the owner and stops it.
+func ownerFromProgram(t *testing.T, listener *os.File, socketPath, record string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	program := exec.CommandContext(ctx, os.Args[0])
+	program.Env = append(os.Environ(), recordVariable+"="+record, "LISTEN_FDS=1")
+	program.ExtraFiles = []*os.File{listener}
+	program.Stderr = os.Stderr
+	if err := program.Start(); err != nil {
+		t.Fatal(err)
+	}
+	connection, err := socket.DialPath(socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = connection.Close() }()
+	owner, err := pb.NewTrustClient(connection).GetOwner(ctx, &emptypb.Empty{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := program.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if err := program.Wait(); err != nil {
+		t.Fatalf("the program ended with %v", err)
+	}
+	return owner.GetOwnerSpiffeId()
+}
+
+func TestTheOwnerSurvivesARestartOfTheProgram(t *testing.T) {
+	// A socket path is limited to about 100 bytes, t.TempDir() can be longer.
+	directory, err := os.MkdirTemp("", "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.RemoveAll(directory) }()
+	socketPath := filepath.Join(directory, "a.sock")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socketPath, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	file, err := listener.File()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+
+	record := filepath.Join(directory, "trust.json")
+	want := commitOwner(t, record)
+	for _, start := range []string{"first", "second"} {
+		if got := ownerFromProgram(t, file, socketPath, record); got != want {
+			t.Errorf("GetOwner() after the %s start = %q, want %q", start, got, want)
+		}
+	}
+}
+
 func TestRunNeedsItsSocket(t *testing.T) {
-	if err := run(nil); !errors.Is(err, socket.ErrNotActivated) {
+	if err := run(nil, recordPath); !errors.Is(err, socket.ErrNotActivated) {
 		t.Fatalf("run() = %v, want ErrNotActivated", err)
 	}
 }
 
 func TestRunRejectsArguments(t *testing.T) {
-	if err := run([]string{"extra"}); err == nil || errors.Is(err, socket.ErrNotActivated) {
+	if err := run([]string{"extra"}, recordPath); err == nil || errors.Is(err, socket.ErrNotActivated) {
 		t.Fatalf("run(extra) = %v", err)
 	}
 }
@@ -44,7 +161,7 @@ func TestRunRefusesLifetimesInTheWrongOrder(t *testing.T) {
 	decided := lifetimes
 	defer func() { lifetimes = decided }()
 	lifetimes = admiralty.CertificateLifetimes{RootCA: time.Hour, IssuingCA: 2 * time.Hour, Device: time.Minute}
-	if err := run(nil); err == nil || errors.Is(err, socket.ErrNotActivated) {
+	if err := run(nil, recordPath); err == nil || errors.Is(err, socket.ErrNotActivated) {
 		t.Fatalf("run() = %v", err)
 	}
 }
@@ -133,15 +250,22 @@ func TestSocketUnitAdmitsOnlyRoot(t *testing.T) {
 	}
 }
 
-// The record has to survive a restart, so systemd has to keep its folder.
-func TestServiceUnitKeepsTheRecord(t *testing.T) {
+// The record has to survive a restart, so systemd has to keep its folder. The
+// application has to reach the port, so systemd has to allow an IPv6 socket on it
+// and the list of the machine's interfaces.
+func TestServiceUnitKeepsTheRecordAndAllowsThePort(t *testing.T) {
 	unit, err := os.ReadFile("../../os/systemd/sovereignite-admiralty.service")
 	if err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Split(string(unit), "\n")
 	folder := strings.TrimPrefix(filepath.Dir(recordPath), "/var/lib/")
-	for _, want := range []string{"StateDirectory=" + folder, "StateDirectoryMode=0700"} {
+	for _, want := range []string{
+		"StateDirectory=" + folder,
+		"StateDirectoryMode=0700",
+		"SocketBindAllow=ipv6:tcp",
+		"RestrictAddressFamilies=AF_UNIX AF_INET6 AF_NETLINK",
+	} {
 		if !slices.Contains(lines, want) {
 			t.Errorf("the unit has no %s", want)
 		}
