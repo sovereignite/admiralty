@@ -68,32 +68,29 @@ func TestSetupPolicyAuthorizesOnlyTheSetupOperationsOnTheLocalSocket(t *testing.
 		if _, err := testSetupPolicy.Authorize(local, intent); !errors.Is(err, want) {
 			t.Errorf("%s on the local socket = %v, want %v", operation, err, want)
 		}
-		if want == nil {
-			want = ErrNotAuthorized
-		}
 		for name, ctx := range map[string]context.Context{
 			"over TCP":         remote,
 			"without a caller": context.Background(),
 		} {
-			if _, err := testSetupPolicy.Authorize(ctx, intent); !errors.Is(err, want) {
-				t.Errorf("%s %s = %v, want %v", operation, name, err, want)
+			if _, err := testSetupPolicy.Authorize(ctx, intent); !errors.Is(err, ErrNotAuthorized) {
+				t.Errorf("%s %s = %v, want %v", operation, name, err, ErrNotAuthorized)
 			}
 		}
 	}
 }
 
-// The port of signal/network has checked the application's connection.
+// sovereignite-setup has checked the application's connection.
 func TestSetupPolicyMakesAnApplicationTheOwner(t *testing.T) {
 	t.Parallel()
 
-	application, key := testIdentity(t)
-	peer, err := VerifyMutualTLSPeer(testTLSState(t, application, key))
-	if err != nil {
-		t.Fatal(err)
-	}
+	application, _ := testIdentity(t)
 	grant, err := testSetupPolicy.Authorize(
-		t.Context(),
-		AuthorizationIntent{Operation: OperationAdopt, Peer: peer, CurrentRevision: 7},
+		callerContext(&net.UnixAddr{Net: "unix"}),
+		AuthorizationIntent{
+			Operation:       OperationAdopt,
+			Peer:            VerifiedMTLSPeer{identity: application},
+			CurrentRevision: 7,
+		},
 	)
 	if err != nil || grant.ExpectedRevision != 7 ||
 		grant.OwnershipRole != OwnershipRoleOwner ||

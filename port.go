@@ -16,14 +16,16 @@ import (
 	pb "github.com/sovereignite/signal/v1"
 )
 
-// NewPort returns the TCP port on which the user's application reaches AdoptDevice
-// and no other call. A connection gets the certificates of the last CreateDeviceCA
-// call, and fails before the first one. change is for tests, which call over the
-// loopback interface.
+// NewPort returns the old TCP port, which answers no call any more: the user's
+// application calls sovereignite-setup, which calls AdoptDevice on the socket. A
+// connection gets the certificates of the last CreateDeviceCA call, and fails before
+// the first one. change is for tests, which call over the loopback interface.
 func (s *TrustServer) NewPort(change ...func(*network.Config)) (*network.Port, error) {
 	config := network.Config{
-		Service:  "admiralty",
-		Register: func(server *grpc.Server) { pb.RegisterTrustServer(server, s) },
+		Service: "admiralty",
+		// Without a registered service every call is Unimplemented. Calls must not be
+		// empty.
+		Register: func(*grpc.Server) {},
 		Calls:    []string{pb.Trust_AdoptDevice_FullMethodName},
 		Certificate: network.MachineCertificate(
 			func(context.Context) ([][]byte, error) { return s.machineCertificate() },

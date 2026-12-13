@@ -18,14 +18,14 @@ const setupGrantLifetime = time.Minute
 
 // SetupPolicy authorizes three calls, and denies every other operation.
 //
-// CreateDeviceCA with its three certificates, and IssueMeshCA, are for a caller on
-// this machine's own socket: sovereignite-admiralty.socket gives that socket to root
-// alone, and sovereignite-setup and drydock run as root.
+// CreateDeviceCA with its three certificates, IssueMeshCA and AdoptDevice are for a
+// caller on this machine's own socket: sovereignite-admiralty.socket gives that
+// socket to root alone, and sovereignite-setup and drydock run as root.
 //
-// AdoptDevice is for an application that has proven its key, which becomes the
-// owner. Who may call it is checked before, by the port of signal/network: an
-// application on the machine's local network, or the owner. That a machine has one
-// owner only is checked afterwards, when the record changes.
+// AdoptDevice names the application that becomes the owner. sovereignite-setup has
+// checked before that the application has the key of that name, and that it is on the
+// machine's local network or is the owner. That a machine has one owner only is
+// checked afterwards, when the record changes.
 type SetupPolicy struct {
 	// Lifetimes is how long the certificates are valid. If one is missing, none is
 	// created.
@@ -37,6 +37,10 @@ func (p SetupPolicy) Authorize(
 	ctx context.Context,
 	intent AuthorizationIntent,
 ) (AuthorizationGrant, error) {
+	caller, ok := peer.FromContext(ctx)
+	if !ok || caller.Addr == nil || caller.Addr.Network() != "unix" {
+		return AuthorizationGrant{}, ErrNotAuthorized
+	}
 	switch intent.Operation {
 	case OperationCreateDeviceCA,
 		OperationInitializeCA,
@@ -56,10 +60,6 @@ func (p SetupPolicy) Authorize(
 		}, nil
 	default:
 		return AuthorizationGrant{}, ErrAuthorizationUnavailable
-	}
-	caller, ok := peer.FromContext(ctx)
-	if !ok || caller.Addr == nil || caller.Addr.Network() != "unix" {
-		return AuthorizationGrant{}, ErrNotAuthorized
 	}
 	if err := p.Lifetimes.check(); err != nil {
 		return AuthorizationGrant{}, err

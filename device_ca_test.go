@@ -283,8 +283,8 @@ func TestCreateDeviceCAAfterTheKeyHardwareWasErased(t *testing.T) {
 	if _, err := machine.setup.CreateDeviceCA(t.Context(), deviceCARequest(before)); err == nil {
 		t.Error("CreateDeviceCA() still accepts the machine's old identity")
 	}
-	owner, key := testIdentity(t)
-	if _, err := machine.adopt(t, machine.dial(t, owner, key)); err != nil {
+	owner, _ := testIdentity(t)
+	if _, err := machine.adopt(t, owner); err != nil {
 		t.Errorf("AdoptDevice() with the new identity = %v", err)
 	}
 

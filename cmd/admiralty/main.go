@@ -3,9 +3,8 @@
 // Copyright (C) 2026 Sovereignite contributors
 
 // Command admiralty answers the sovereignite.v1.Trust calls on the socket
-// systemd passes to it (sovereignite-admiralty.socket), and AdoptDevice alone on
-// a TCP port. It asks the Keys service for keys, certificates and signatures and
-// never opens the TPM.
+// systemd passes to it (sovereignite-admiralty.socket). It asks the Keys service for
+// keys, certificates and signatures and never opens the TPM.
 package main
 
 import (
@@ -57,8 +56,8 @@ func run(arguments []string) error {
 	return serve(ctx, configuration(record, armory.NewClient(keys), lifetimes), socket.Serve)
 }
 
-// serve answers calls on the Unix socket until ctx ends, and the application on
-// the network port once OpenPort has been called.
+// serve answers calls on the Unix socket until ctx ends. OpenPort opens the old
+// network port, which answers no call.
 func serve(
 	ctx context.Context,
 	config admiralty.ServiceConfig,

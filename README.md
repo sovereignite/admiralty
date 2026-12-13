@@ -19,10 +19,9 @@ certificate trusts the root and needs the issuing CA's certificate with it. The
 program asks the `armory` service for keys and certificates over its socket and
 never opens the TPM or HSM.
 
-`SetupPolicy` authorizes `CreateDeviceCA` and `IssueMeshCA` for a caller on that
-socket, which the socket unit gives to root alone, and `AdoptDevice` for the user's
-application. Every other operation is refused. Every call is authorized before it
-gets an answer. The IPNS name and peer ID must be those of `armory`'s identity key,
+`SetupPolicy` authorizes `CreateDeviceCA`, `IssueMeshCA` and `AdoptDevice` for a
+caller on that socket, which the socket unit gives to root alone. Every other
+operation is refused. Every call is authorized before it gets an answer. The IPNS name and peer ID must be those of `armory`'s identity key,
 because `armory` keeps the first root certificate with the name it has. An error of
 `armory` has the code `Internal` and starts with `armory:` and the code `armory`
 answered with. Only if the user has to prepare or unlock the key hardware first, the
@@ -30,8 +29,9 @@ code is `FailedPrecondition`, and the error has `armory`'s reason.
 
 `AdoptDevice` makes the user's application the owner of a machine that has none.
 The owner is the application's key: it gets the same answer again, also with a
-renewed certificate, and everybody else is refused. While the machine has no owner,
-only the network of its network card may call.
+renewed certificate, and everybody else is refused. The application calls
+`sovereignite-setup`, which checks its key and the network it calls from, and passes
+its name on. After a restart `AdoptDevice` does not wait for `CreateDeviceCA`.
 
 `GetOwner` returns the SPIFFE ID of the machine's owner. It reads `admiralty`'s own
 record and asks nobody, so it also answers before the machine has a name and while
@@ -42,15 +42,10 @@ that of the issuing CA for the other services.
 `drydock`. The mesh CA's key is made in the cluster and stays there, and `admiralty`
 gets a PKCS #10 request, from which only the key is used. The same key gets the same
 certificate until that has passed two thirds of its life, also after a restart and
-while `armory` is locked. A certificate of the mesh opens nothing on the network port,
-because an application signs its certificate itself.
+while `armory` is locked.
 
-The user's application reaches `AdoptDevice`, and no other call, on a TCP port that
-`NetworkPort.OpenPort` opens. The port is `signal/network`, the same as that of
-`armory` and `drydock`: it checks the certificate of the application and whether it
-may call. The machine shows its own certificate and that of the issuing CA, and a
-new connection gets the newest ones. `armory` signs each connection with the
-identity key, one at a time, because that key never leaves the TPM or HSM.
+The TCP port that `NetworkPort.OpenPort` opens is the old one for the user's
+application. It answers no call any more.
 
 The lifetimes of the certificates are separate values, `lifetimes` in
 `cmd/admiralty/main.go`: 365 days for the device root CA, 90 days for the issuing CA

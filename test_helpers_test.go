@@ -138,6 +138,19 @@ func testTLSState(
 	}
 }
 
+// AdoptDevice is Adopt for the application at the other end of a connection.
+func (s *Service) AdoptDevice(
+	ctx context.Context,
+	state tls.ConnectionState,
+	targetPeerID string,
+) (RelationshipRecord, error) {
+	peer, err := VerifyMutualTLSPeer(state)
+	if err != nil {
+		return RelationshipRecord{}, err
+	}
+	return s.Adopt(ctx, peer.Identity(), targetPeerID)
+}
+
 type testBuilder struct {
 	mu    sync.Mutex
 	views []PublicStateView

@@ -12,7 +12,6 @@ import (
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
@@ -170,59 +169,6 @@ func signedBy(
 		t.Fatal(err)
 	}
 	return parse(t, encoded)
-}
-
-// The mesh CA is below the machine's root CA, but whoever has its key must not be
-// able to speak for the owner or for an application.
-func TestTheNetworkRefusesCertificatesOfTheMesh(t *testing.T) {
-	machine := newNetworkMachine(t)
-	machine.createDeviceCA(t)
-	meshKey := ecdsaKey(t, elliptic.P384())
-	mesh, root := machine.issueMesh(t, meshKey)
-	owner, ownerKey := testIdentity(t)
-	application, applicationKey := testIdentity(t)
-
-	refused := func(when string) {
-		t.Helper()
-		for name, certificate := range map[string]tls.Certificate{
-			"the owner's name and another key": {
-				Certificate: [][]byte{signedBy(t, mesh, meshKey, owner.SPIFFEID, applicationKey.Public()).Raw, mesh.Raw, root.Raw},
-				PrivateKey:  applicationKey,
-			},
-			"the owner's name and key": {
-				Certificate: [][]byte{signedBy(t, mesh, meshKey, owner.SPIFFEID, ownerKey.Public()).Raw, mesh.Raw, root.Raw},
-				PrivateKey:  ownerKey,
-			},
-			"an application's name and key": {
-				Certificate: [][]byte{signedBy(t, mesh, meshKey, application.SPIFFEID, applicationKey.Public()).Raw, mesh.Raw},
-				PrivateKey:  applicationKey,
-			},
-			"a service's name": {
-				Certificate: [][]byte{
-					signedBy(t, mesh, meshKey, "spiffe://cluster.local/ns/a/sa/b", applicationKey.Public()).Raw,
-					mesh.Raw,
-				},
-				PrivateKey: applicationKey,
-			},
-			"the mesh CA itself": {
-				Certificate: [][]byte{mesh.Raw, root.Raw},
-				PrivateKey:  meshKey,
-			},
-		} {
-			_, err := machine.adopt(t, machine.dialWith(t, certificate))
-			if status.Code(err) != codes.Unavailable || !strings.Contains(err.Error(), "bad certificate") {
-				t.Errorf("a certificate of the mesh with %s %s: %v, want no connection", name, when, err)
-			}
-		}
-	}
-	refused("before the adoption")
-	if got := ownerOf(t, machine.setup); got != "" {
-		t.Fatalf("the owner is %q", got)
-	}
-	if _, err := machine.adopt(t, machine.dial(t, owner, ownerKey)); err != nil {
-		t.Fatal(err)
-	}
-	refused("after the adoption")
 }
 
 func TestIssueMeshCAAfterARestart(t *testing.T) {

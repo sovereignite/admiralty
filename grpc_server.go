@@ -23,10 +23,10 @@ import (
 )
 
 // TrustServer implements the sovereignite.v1.Trust gRPC service by delegating
-// to the trust domain Service. CreateDeviceCA, GetOwner and GetMachineCertificate
-// are for the machine's own services. Every other RPC extracts the mTLS peer from
-// the gRPC transport credentials and forwards it to the domain layer. The user's
-// application reaches AdoptDevice alone, on the port of NewPort.
+// to the trust domain Service. CreateDeviceCA, IssueMeshCA, AdoptDevice, GetOwner and
+// GetMachineCertificate are for the machine's own services. Every other RPC extracts
+// the mTLS peer from the gRPC transport credentials and forwards it to the domain
+// layer.
 type TrustServer struct {
 	pb.UnimplementedTrustServer
 
@@ -135,26 +135,33 @@ func (s *TrustServer) opened() (*Service, error) {
 	return s.service, nil
 }
 
+// openedOrRecorded returns the service. After a restart the record says which machine
+// this is, so a call does not wait for CreateDeviceCA, which needs certificates from
+// armory.
+func (s *TrustServer) openedOrRecorded(ctx context.Context) (*Service, error) {
+	service, err := s.opened()
+	if err == nil {
+		return service, nil
+	}
+	record, loadErr := s.config.Store.Load()
+	if loadErr != nil {
+		return nil, translateError(loadErr)
+	}
+	if len(record.ActiveCACertificate) == 0 {
+		return nil, err
+	}
+	return s.serviceFor(ctx, record.Identity)
+}
+
 // IssueMeshCA returns the certificate of the mesh's CA and that of the device root
-// CA. After a restart the record says which machine this is, so the call does not
-// wait for CreateDeviceCA, which needs armory.
+// CA.
 func (s *TrustServer) IssueMeshCA(
 	ctx context.Context,
 	req *pb.IssueMeshCARequest,
 ) (*pb.IssueMeshCAResponse, error) {
-	service, err := s.opened()
+	service, err := s.openedOrRecorded(ctx)
 	if err != nil {
-		record, loadErr := s.config.Store.Load()
-		if loadErr != nil {
-			return nil, translateError(loadErr)
-		}
-		if len(record.ActiveCACertificate) == 0 {
-			return nil, err
-		}
-		service, err = s.serviceFor(ctx, record.Identity)
-		if err != nil {
-			return nil, err
-		}
+		return nil, err
 	}
 	chain, err := service.IssueMeshCA(ctx, req.GetCertificateRequestDer())
 	if err != nil {
@@ -164,7 +171,8 @@ func (s *TrustServer) IssueMeshCA(
 }
 
 // AdoptDevice makes the application the owner of a machine that has none. The owner
-// gets the same answer again, and everybody else is refused.
+// gets the same answer again, and everybody else is refused. sovereignite-setup
+// calls it with the name that the application has proven to it.
 func (s *TrustServer) AdoptDevice(
 	ctx context.Context,
 	req *pb.AdoptDeviceRequest,
@@ -176,11 +184,11 @@ func (s *TrustServer) AdoptDevice(
 	if peerID == "" {
 		return nil, status.Error(codes.InvalidArgument, "peer_id is required")
 	}
-	state, err := tlsConnectionState(ctx)
+	application, err := ParseDeviceSPIFFEID(req.GetApplicationSpiffeId())
 	if err != nil {
-		return nil, status.Error(codes.Unauthenticated, err.Error())
+		return nil, status.Errorf(codes.InvalidArgument, "application_spiffe_id: %v", err)
 	}
-	service, err := s.opened()
+	service, err := s.openedOrRecorded(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -191,7 +199,7 @@ func (s *TrustServer) AdoptDevice(
 			service.config.Identity.PeerID,
 		)
 	}
-	record, err := service.AdoptDevice(ctx, state, peerID)
+	record, err := service.Adopt(ctx, application, peerID)
 	if err != nil {
 		return nil, translateError(err)
 	}

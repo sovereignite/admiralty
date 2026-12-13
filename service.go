@@ -296,28 +296,21 @@ func (s *Service) GetFederations() ([]FederationRecord, error) {
 	return result, nil
 }
 
-// AdoptDevice applies an injected authorization grant to the exact local
-// target selected by the committed RPC. The caller is derived exclusively from
-// a verified mutual-TLS client certificate. The owner gets the relationship that
-// already exists.
-func (s *Service) AdoptDevice(
+// Adopt applies an injected authorization grant to the exact local target selected
+// by the committed RPC. The caller has checked that the application has the key of
+// its name. The owner gets the relationship that already exists.
+func (s *Service) Adopt(
 	ctx context.Context,
-	state tls.ConnectionState,
+	application DeviceIdentity,
 	targetPeerID string,
 ) (RelationshipRecord, error) {
 	s.issueMu.Lock()
 	defer s.issueMu.Unlock()
-	peer, current, now, err := s.authorizedInput(
-		ctx,
-		state,
-		OperationAdopt,
-		targetPeerID,
-		"",
-		"",
-	)
+	current, now, err := s.currentState(ctx)
 	if err != nil {
 		return RelationshipRecord{}, err
 	}
+	peer := VerifiedMTLSPeer{identity: application}
 	if targetPeerID != s.config.Identity.PeerID {
 		return RelationshipRecord{}, errors.New("adoption target is not the local device")
 	}

@@ -24,7 +24,7 @@ func TestGRPCAdoptDeviceSuccess(t *testing.T) {
 	t.Parallel()
 
 	local, _ := testIdentity(t)
-	remote, remotePrivate := testIdentity(t)
+	remote, _ := testIdentity(t)
 	policy := AuthorizationPolicyFunc(func(
 		_ context.Context,
 		intent AuthorizationIntent,
@@ -36,10 +36,9 @@ func TestGRPCAdoptDeviceSuccess(t *testing.T) {
 	})
 	service, _, _, _ := newTestService(t, local, nil, policy, nil)
 	server := NewTrustServer(service)
-	state := testTLSState(t, remote, remotePrivate)
-	ctx := peerContextWithTLS(state)
-	resp, err := server.AdoptDevice(ctx, &pb.AdoptDeviceRequest{
-		PeerId: local.PeerID,
+	resp, err := server.AdoptDevice(t.Context(), &pb.AdoptDeviceRequest{
+		PeerId:              local.PeerID,
+		ApplicationSpiffeId: remote.SPIFFEID,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -81,7 +80,7 @@ func TestGRPCAdoptDeviceRejectsMissingPeerID(t *testing.T) {
 	}
 }
 
-func TestGRPCAdoptDeviceRejectsPlaintext(t *testing.T) {
+func TestGRPCAdoptDeviceNeedsTheNameOfTheApplication(t *testing.T) {
 	t.Parallel()
 
 	local, _ := testIdentity(t)
@@ -89,22 +88,21 @@ func TestGRPCAdoptDeviceRejectsPlaintext(t *testing.T) {
 		_ context.Context,
 		intent AuthorizationIntent,
 	) (AuthorizationGrant, error) {
-		grant := grantFor(intent, "grpc_adopt_plaintext1")
+		grant := grantFor(intent, "grpc_adopt_no_name_01")
 		grant.OwnershipRole = OwnershipRoleOwner
 		grant.RelationshipPhase = RelationshipPhaseAuthorized
 		return grant, nil
 	})
 	service, _, _, _ := newTestService(t, local, nil, policy, nil)
 	server := NewTrustServer(service)
-	_, err := server.AdoptDevice(
-		context.Background(),
-		&pb.AdoptDeviceRequest{PeerId: local.PeerID},
-	)
-	if err == nil {
-		t.Fatal("AdoptDevice accepted plaintext context")
-	}
-	if code := status.Code(err); code != codes.Unauthenticated {
-		t.Fatalf("error code = %v, want Unauthenticated", code)
+	for _, name := range []string{"", "spiffe://cluster.local/ns/a/sa/b"} {
+		_, err := server.AdoptDevice(t.Context(), &pb.AdoptDeviceRequest{
+			PeerId:              local.PeerID,
+			ApplicationSpiffeId: name,
+		})
+		if status.Code(err) != codes.InvalidArgument {
+			t.Errorf("AdoptDevice() with the name %q = %v, want InvalidArgument", name, err)
+		}
 	}
 }
 
