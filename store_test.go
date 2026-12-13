@@ -6,13 +6,115 @@ package admiralty
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 )
+
+// storeWithRecord returns a store that has revision 1 of a record, the path of its
+// state file and the next revision, which is not committed.
+func storeWithRecord(t *testing.T) (store *FileStore, path string, next Snapshot) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path = filepath.Join(dir, "state.json")
+	store, err := NewFileStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next = emptySnapshot()
+	next.Identity, _ = testIdentity(t)
+	next.Revision = 1
+	if err := store.Commit(0, next); err != nil {
+		t.Fatal(err)
+	}
+	next.Revision = 2
+	return store, path, next
+}
+
+func TestFileStoreRefusesAMissingRecordThatItHadBefore(t *testing.T) {
+	t.Parallel()
+
+	_, path, _ := storeWithRecord(t)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := NewFileStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restarted.Load(); !errors.Is(err, ErrStateRollback) {
+		t.Fatalf("Load() without the state file = %v, want %v", err, ErrStateRollback)
+	}
+}
+
+// The state file is written before its anchor, so a write that is cut off between
+// the two leaves the new record and the old anchor.
+func TestFileStoreKeepsARecordWhoseAnchorWasNotWritten(t *testing.T) {
+	t.Parallel()
+
+	store, path, next := storeWithRecord(t)
+	anchor, err := os.ReadFile(path + ".anchor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Commit(1, next); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".anchor", anchor, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := NewFileStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := restarted.Load()
+	if err != nil || loaded.Revision != 2 || loaded.Identity != next.Identity {
+		t.Fatalf("Load() with the anchor of revision 1 = revision %d, %v, want revision 2", loaded.Revision, err)
+	}
+}
+
+// A new record replaces the old file and never overwrites it, so a write that is
+// cut off leaves a complete record.
+func TestFileStoreReplacesTheStateFileAsAWhole(t *testing.T) {
+	t.Parallel()
+
+	store, path, next := storeWithRecord(t)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = opened.Close() }()
+	if err := store.Commit(1, next); err != nil {
+		t.Fatal(err)
+	}
+	old, err := io.ReadAll(opened)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(old) != string(before) {
+		t.Error("Commit() wrote into the state file of the old record")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var current Snapshot
+	if err := json.Unmarshal(after, &current); err != nil || current.Revision != 2 {
+		t.Errorf("the state file has revision %d, %v, want revision 2", current.Revision, err)
+	}
+}
 
 func TestFileStoreAtomicallyCommitsAndRejectsStaleRevision(t *testing.T) {
 	t.Parallel()
