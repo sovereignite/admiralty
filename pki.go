@@ -26,11 +26,7 @@ import (
 	"github.com/sovereignite/armory"
 )
 
-const (
-	profileCrossCertificate = "sovereignite-federation-cross-certificate-v1"
-	// profileMeshCA is the name in signal's IssueCertificateRequest.
-	profileMeshCA = "sovereignite-mesh-ca-v1"
-)
+const profileCrossCertificate = "sovereignite-federation-cross-certificate-v1"
 
 // CertificateKeyManager is the narrow certificate boundary to the keys in the
 // TPM or HSM. The Trust service never receives a crypto.Signer or private-key
@@ -268,11 +264,8 @@ func issueCA(
 }
 
 // issueMeshCA returns a new certificate of the mesh's CA, signed by the device root
-// CA. Only the key is taken from the request of the cluster.
-//
-// Not built yet: armory also wants the cluster's request, to check itself that its
-// sender has the key. armory.CertificateRequest has no field for it, and armory does
-// not have this profile, so it refuses the certificate.
+// CA. Only the key is taken from the request of the cluster. armory gets the request
+// too, to check itself that its sender has the key.
 func issueMeshCA(
 	ctx context.Context,
 	manager CertificateKeyManager,
@@ -288,7 +281,7 @@ func issueMeshCA(
 	}
 	return signCA(ctx, manager, armory.CertificateRequest{
 		Role:    armory.RoleDeviceRootCA,
-		Profile: profileMeshCA,
+		Profile: armory.ProfileMeshCA,
 		Template: &x509.Certificate{
 			SerialNumber: serial,
 			Subject: pkix.Name{
@@ -305,8 +298,9 @@ func issueMeshCA(
 			MaxPathLenZero:        true,
 			PublicKey:             request.PublicKey,
 		},
-		Parent:           root,
-		SubjectPublicKey: request.PublicKey,
+		Parent:                root,
+		SubjectPublicKey:      request.PublicKey,
+		CertificateRequestDER: request.Raw,
 	}, true)
 }
 

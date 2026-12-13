@@ -342,7 +342,7 @@ func (m *meshAnswering) IssueCertificate(
 	ctx context.Context,
 	request armory.CertificateRequest,
 ) ([]byte, error) {
-	if request.Profile != profileMeshCA {
+	if request.Profile != armory.ProfileMeshCA {
 		return m.softwareKeyManager.IssueCertificate(ctx, request)
 	}
 	template := *request.Template

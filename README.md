@@ -43,8 +43,7 @@ that of the issuing CA for the other services.
 gets a PKCS #10 request, from which only the key is used. The same key gets the same
 certificate until that has passed two thirds of its life, also after a restart and
 while `armory` is locked. A certificate of the mesh opens nothing on the network port,
-because an application signs its certificate itself. `armory` does not have the
-profile for this certificate yet and refuses it.
+because an application signs its certificate itself.
 
 The user's application reaches `AdoptDevice`, and no other call, on a TCP port that
 `NetworkPort.OpenPort` opens. The port is `signal/network`, the same as that of
