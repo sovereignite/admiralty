@@ -368,7 +368,6 @@ func TestCreateDeviceCAAcceptsKeptCertificatesWithHigherSerials(t *testing.T) {
 	local, localPrivate := testIdentity(t)
 	manager := newSoftwareKeyManager(t, localPrivate)
 	clock := &movingClock{now: testNow}
-	manager.clock = clock
 	first, err := openAt(t, local, manager, clock, 1_000_000).CreateDeviceCA(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -397,7 +396,6 @@ func TestCreateDeviceCARenewsOnlyTheMachineCertificate(t *testing.T) {
 	local, localPrivate := testIdentity(t)
 	manager := newSoftwareKeyManager(t, localPrivate)
 	clock := &movingClock{now: testNow}
-	manager.clock = clock
 	service := openAt(t, local, manager, clock, 1)
 	first, err := service.CreateDeviceCA(t.Context())
 	if err != nil {

@@ -13,11 +13,15 @@ import (
 	"time"
 )
 
-// Operation identifies one mutation that requires an explicit authorization
+// Operation identifies one action that requires an explicit authorization
 // decision. It is an internal domain value and does not add a public RPC.
 type Operation string
 
 const (
+	// OperationCreateDeviceCA is the call itself. The operations for the three
+	// certificates follow only if one has to be issued.
+	OperationCreateDeviceCA       Operation = "create-device-ca"
+	OperationListRelationships    Operation = "list-relationships"
 	OperationAdopt                Operation = "adopt"
 	OperationRevokeRelationship   Operation = "revoke-relationship"
 	OperationInitializeCA         Operation = "initialize-ca"
@@ -115,6 +119,26 @@ func (l CertificateLifetimes) check() error {
 	}
 	if len(missing) != 0 {
 		return fmt.Errorf("%w: %s", ErrCertificateLifetimeUnset, strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+// Validate refuses lifetimes with which a certificate would outlive the one
+// that signed it. It ignores a lifetime that is not set.
+func (l CertificateLifetimes) Validate() error {
+	if l.RootCA > 0 && l.IssuingCA > l.RootCA {
+		return fmt.Errorf(
+			"the issuing CA's lifetime of %s is longer than the device root CA's of %s",
+			l.IssuingCA,
+			l.RootCA,
+		)
+	}
+	if l.IssuingCA > 0 && l.Device > l.IssuingCA {
+		return fmt.Errorf(
+			"the device certificate's lifetime of %s is longer than the issuing CA's of %s",
+			l.Device,
+			l.IssuingCA,
+		)
 	}
 	return nil
 }

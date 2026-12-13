@@ -236,8 +236,9 @@ func (p *testPublisher) Publish(
 type softwareKeyManager struct {
 	keys          map[armory.Role]crypto.Signer
 	kept          map[armory.Role][]byte
-	clock         Clock
+	delay         time.Duration
 	requests      []armory.CertificateRequest
+	signed        int
 	issueErr      error
 	customRole    armory.Role
 	customPurpose armory.KeyPurpose
@@ -253,8 +254,7 @@ func newSoftwareKeyManager(
 		keys: map[armory.Role]crypto.Signer{
 			armory.RoleDeviceIPNSIdentity: devicePrivate,
 		},
-		kept:  make(map[armory.Role][]byte),
-		clock: fixedClock{now: testNow},
+		kept: make(map[armory.Role][]byte),
 	}
 	for _, role := range []armory.Role{
 		armory.RoleDeviceRootCA,
@@ -307,6 +307,7 @@ func (m *softwareKeyManager) IssueCertificate(
 	ctx context.Context,
 	request armory.CertificateRequest,
 ) ([]byte, error) {
+	time.Sleep(m.delay)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.requests = append(m.requests, request)
@@ -327,15 +328,9 @@ func (m *softwareKeyManager) IssueCertificate(
 		subject = armory.RoleDeviceIssuingCA
 	}
 	if kept := m.kept[subject]; len(kept) != 0 {
-		certificate, err := x509.ParseCertificate(kept)
-		if err != nil {
-			return nil, err
-		}
-		if m.clock.Now().After(certificate.NotAfter) {
-			return nil, status.Error(codes.FailedPrecondition, armory.ErrCertificateExpired.Error())
-		}
 		return kept, nil
 	}
+	m.signed++
 	encoded, err := x509.CreateCertificate(
 		rand.Reader,
 		request.Template,

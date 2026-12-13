@@ -74,6 +74,7 @@ type CertificateRecord struct {
 	SPIFFEID            string            `json:"spiffe_id"`
 	Serial              string            `json:"serial"`
 	DER                 []byte            `json:"der"`
+	IssuerDER           []byte            `json:"issuer_der"`
 	SubjectPublicKeyDER []byte            `json:"subject_public_key_der"`
 	NotBefore           time.Time         `json:"not_before"`
 	NotAfter            time.Time         `json:"not_after"`
@@ -326,17 +327,21 @@ func validateCA(snapshot Snapshot) error {
 	if len(snapshot.IssuingCACertificate) == 0 {
 		return nil
 	}
-	if err := validateCACertificate(snapshot.IssuingCACertificate); err != nil {
+	return validateIssuingCA(snapshot.IssuingCACertificate, certificate)
+}
+
+func validateIssuingCA(encoded []byte, root *x509.Certificate) error {
+	if err := validateCACertificate(encoded); err != nil {
 		return fmt.Errorf("issuing CA certificate: %w", err)
 	}
-	issuingCA, _ := x509.ParseCertificate(snapshot.IssuingCACertificate)
+	issuingCA, _ := x509.ParseCertificate(encoded)
 	if issuingCA.MaxPathLen != 0 || !issuingCA.MaxPathLenZero {
 		return errors.New("issuing CA certificate allows a CA below it")
 	}
-	if issuingCA.Subject.CommonName != snapshot.Identity.TrustDomain {
+	if issuingCA.Subject.CommonName != root.Subject.CommonName {
 		return errors.New("issuing CA certificate is bound to a different trust domain")
 	}
-	if err := issuingCA.CheckSignatureFrom(certificate); err != nil {
+	if err := issuingCA.CheckSignatureFrom(root); err != nil {
 		return fmt.Errorf("verify issuing CA certificate: %w", err)
 	}
 	return nil
@@ -440,10 +445,15 @@ func validateCertificates(snapshot Snapshot) error {
 			!containsUsage(parsed.ExtKeyUsage, x509.ExtKeyUsageServerAuth) {
 			return errors.New("durable mTLS certificate profile is invalid")
 		}
-		if len(snapshot.IssuingCACertificate) == 0 {
-			return errors.New("mTLS certificate exists without an issuing CA")
+		if len(snapshot.ActiveCACertificate) == 0 {
+			return errors.New("mTLS certificate exists without an active CA")
 		}
-		parent, _ := x509.ParseCertificate(snapshot.IssuingCACertificate)
+		// The issuing CA can have another key by now.
+		root, _ := x509.ParseCertificate(snapshot.ActiveCACertificate)
+		if err := validateIssuingCA(certificate.IssuerDER, root); err != nil {
+			return fmt.Errorf("issuer of a durable mTLS certificate: %w", err)
+		}
+		parent, _ := x509.ParseCertificate(certificate.IssuerDER)
 		if err := parsed.CheckSignatureFrom(parent); err != nil {
 			return fmt.Errorf("verify durable mTLS certificate: %w", err)
 		}
@@ -760,6 +770,7 @@ func cloneSnapshot(snapshot Snapshot) Snapshot {
 	cloned.Certificates = make(map[string]CertificateRecord, len(snapshot.Certificates))
 	for key, record := range snapshot.Certificates {
 		record.DER = slices.Clone(record.DER)
+		record.IssuerDER = slices.Clone(record.IssuerDER)
 		record.SubjectPublicKeyDER = slices.Clone(record.SubjectPublicKeyDER)
 		cloned.Certificates[key] = record
 	}

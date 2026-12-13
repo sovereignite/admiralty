@@ -5,6 +5,7 @@
 package admiralty
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -69,6 +70,7 @@ type Service struct {
 	mu        sync.Mutex
 	publishMu sync.Mutex
 	issueMu   sync.Mutex
+	createMu  sync.Mutex
 
 	config   ServiceConfig
 	opened   bool
@@ -97,6 +99,12 @@ func NewService(config ServiceConfig) (*Service, error) {
 	}
 	if config.MaximumGrantLifetime <= 0 {
 		return nil, errors.New("maximum authorization grant lifetime is required")
+	}
+	if err := config.MaximumCertificateLifetimes.Validate(); err != nil {
+		return nil, err
+	}
+	if !isNil(config.KeyManager) {
+		config.KeyManager = namedKeyManager{config.KeyManager}
 	}
 	return &Service{config: config}, nil
 }
@@ -190,6 +198,42 @@ func (s *Service) Snapshot() (Snapshot, error) {
 		return Snapshot{}, errors.New("trust service is not open")
 	}
 	return cloneSnapshot(s.snapshot), nil
+}
+
+// ListTrustRelationships returns the authorized relationships and the federation
+// edges to an adopted principal.
+func (s *Service) ListTrustRelationships(
+	ctx context.Context,
+	state tls.ConnectionState,
+) ([]RelationshipRecord, []FederationRecord, error) {
+	peer, current, now, err := s.authorizedInput(
+		ctx,
+		state,
+		OperationListRelationships,
+		"",
+		"",
+		"",
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+	if _, err := requireAuthorizedPrincipal(current, peer, false); err != nil {
+		return nil, nil, err
+	}
+	if _, err := s.callPolicy(ctx, AuthorizationIntent{
+		Operation:       OperationListRelationships,
+		Peer:            peer,
+		LocalIdentity:   s.config.Identity,
+		CurrentRevision: current.Revision,
+	}, current, now); err != nil {
+		return nil, nil, err
+	}
+	relationships, err := s.GetTrustRelationships()
+	if err != nil {
+		return nil, nil, err
+	}
+	federations, err := s.GetFederations()
+	return relationships, federations, err
 }
 
 // GetTrustRelationships returns only currently authorized relationships.
@@ -346,13 +390,13 @@ func (s *Service) RevokeTrust(
 }
 
 // InitializeLocalCA gets the certificate of the device root CA from the key
-// manager. It remains disabled unless the injected policy authorizes it.
+// manager, which keeps it. It remains disabled unless the injected policy authorizes it.
 func (s *Service) InitializeLocalCA(ctx context.Context) ([]byte, error) {
 	return s.initializeCA(ctx, OperationInitializeCA, armory.RoleDeviceRootCA)
 }
 
 // InitializeIssuingCA gets the certificate of the CA below the device root CA
-// from the key manager. It remains disabled unless the injected policy
+// from the key manager, which keeps it. It remains disabled unless the injected policy
 // authorizes it.
 func (s *Service) InitializeIssuingCA(ctx context.Context) ([]byte, error) {
 	return s.initializeCA(ctx, OperationInitializeIssuingCA, armory.RoleDeviceIssuingCA)
@@ -373,16 +417,11 @@ func (s *Service) initializeCA(
 		return nil, errors.New("uncertain certificate issuance requires recovery")
 	}
 	var root *x509.Certificate
-	held := current.ActiveCACertificate
 	if operation == OperationInitializeIssuingCA {
 		root, err = x509.ParseCertificate(current.ActiveCACertificate)
 		if err != nil {
 			return nil, fmt.Errorf("device root CA is not initialized: %w", err)
 		}
-		held = current.IssuingCACertificate
-	}
-	if len(held) != 0 {
-		return nil, fmt.Errorf("%q is already initialized", role)
 	}
 	grant, err := s.callPolicy(ctx, AuthorizationIntent{
 		Operation:       operation,
@@ -395,7 +434,12 @@ func (s *Service) initializeCA(
 	if err := s.validateCertificateGrant(grant, operation, now); err != nil {
 		return nil, err
 	}
-	publicKey, err := caPublicKey(ctx, s.config.KeyManager, role)
+	publicKey, err := rolePublicKey(
+		ctx,
+		s.config.KeyManager,
+		role,
+		armory.PurposeCertificateAuthority,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -437,20 +481,17 @@ func (s *Service) initializeCA(
 		pending.ID,
 		func(next *Snapshot, _ PendingCertificate, completedAt time.Time) error {
 			if operation == OperationInitializeIssuingCA {
-				if len(next.IssuingCACertificate) != 0 {
-					return fmt.Errorf("%q was initialized concurrently", role)
-				}
 				next.IssuingCACertificate = slices.Clone(encoded)
 				return nil
 			}
-			if len(next.ActiveCACertificate) != 0 {
-				return fmt.Errorf("%q was initialized concurrently", role)
+			if bytes.Equal(next.ActiveCACertificate, encoded) {
+				return nil
 			}
 			next.ActiveCACertificate = slices.Clone(encoded)
 			next.ActiveCAID = certificateID(encoded)
 			next.Bundles[s.config.Identity.TrustDomain] = TrustBundleRecord{
 				TrustDomain:    s.config.Identity.TrustDomain,
-				Generation:     1,
+				Generation:     next.Bundles[s.config.Identity.TrustDomain].Generation + 1,
 				CACertificates: [][]byte{slices.Clone(encoded)},
 				UpdatedAt:      completedAt,
 			}
@@ -479,9 +520,6 @@ func (s *Service) IssueLocalMTLSCertificate(ctx context.Context) ([]byte, error)
 	if len(current.IssuingCACertificate) == 0 {
 		return nil, errors.New("issuing CA is not initialized")
 	}
-	if isNil(s.config.KeyManager) {
-		return nil, errors.New("TPM-backed certificate key manager is unavailable")
-	}
 	grant, err := s.callPolicy(ctx, AuthorizationIntent{
 		Operation:       OperationIssueMTLSCertificate,
 		LocalIdentity:   s.config.Identity,
@@ -493,20 +531,14 @@ func (s *Service) IssueLocalMTLSCertificate(ctx context.Context) ([]byte, error)
 	if err := s.validateCertificateGrant(grant, OperationIssueMTLSCertificate, now); err != nil {
 		return nil, err
 	}
-	metadata, err := s.config.KeyManager.Metadata(
+	publicKey, err := rolePublicKey(
 		ctx,
+		s.config.KeyManager,
 		armory.RoleDeviceIPNSIdentity,
+		armory.PurposeDeviceIPNSIdentity,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("load local device public key: %w", err)
-	}
-	if metadata.Role != armory.RoleDeviceIPNSIdentity ||
-		metadata.Purpose != armory.PurposeDeviceIPNSIdentity {
-		return nil, errors.New("local device public key has an invalid role or purpose")
-	}
-	publicKey, err := x509.ParsePKIXPublicKey(metadata.PublicKeyDER)
-	if err != nil {
-		return nil, fmt.Errorf("parse local device public key: %w", err)
+		return nil, err
 	}
 	parent, err := x509.ParseCertificate(current.IssuingCACertificate)
 	if err != nil {
@@ -549,6 +581,7 @@ func (s *Service) IssueLocalMTLSCertificate(ctx context.Context) ([]byte, error)
 		SPIFFEID:            s.config.Identity.SPIFFEID,
 		Serial:              serial.String(),
 		DER:                 slices.Clone(encoded),
+		IssuerDER:           slices.Clone(parent.Raw),
 		SubjectPublicKeyDER: slices.Clone(certificate.RawSubjectPublicKeyInfo),
 		NotBefore:           certificate.NotBefore.UTC(),
 		NotAfter:            certificate.NotAfter.UTC(),
@@ -581,27 +614,68 @@ type DeviceCertificates struct {
 	Device    []byte
 }
 
-// CreateDeviceCA returns the device root CA, the issuing CA below it and the
-// machine's own valid mTLS certificate. It asks the key manager for the ones
-// this service does not hold, and for a new one of the machine's own when that
-// has expired.
-func (s *Service) CreateDeviceCA(ctx context.Context) (DeviceCertificates, error) {
+// AuthorizeSetup asks the policy whether the caller may call CreateDeviceCA, and
+// checks that this service's identity belongs to the machine's identity key:
+// the key manager keeps the first root certificate, with the name it has.
+func (s *Service) AuthorizeSetup(ctx context.Context) error {
 	current, now, err := s.currentState(ctx)
 	if err != nil {
+		return err
+	}
+	if _, err := s.callPolicy(ctx, AuthorizationIntent{
+		Operation:       OperationCreateDeviceCA,
+		LocalIdentity:   s.config.Identity,
+		CurrentRevision: current.Revision,
+	}, current, now); err != nil {
+		return err
+	}
+	if err := s.config.MaximumCertificateLifetimes.check(); err != nil {
+		return err
+	}
+	publicKey, err := rolePublicKey(
+		ctx,
+		s.config.KeyManager,
+		armory.RoleDeviceIPNSIdentity,
+		armory.PurposeDeviceIPNSIdentity,
+	)
+	if err != nil {
+		return err
+	}
+	return checkIdentityKey(publicKey, s.config.Identity)
+}
+
+// CreateDeviceCA returns the device root CA, the issuing CA below it and the
+// machine's own valid mTLS certificate. It asks the key manager for the two CA
+// certificates on every call, because the issuing CA can have a new key.
+func (s *Service) CreateDeviceCA(ctx context.Context) (DeviceCertificates, error) {
+	if err := s.AuthorizeSetup(ctx); err != nil {
 		return DeviceCertificates{}, err
 	}
-	root, err := s.caCertificate(ctx, current.ActiveCACertificate, s.InitializeLocalCA)
+	return s.createDeviceCA(ctx)
+}
+
+// createDeviceCA is CreateDeviceCA after AuthorizeSetup. Calls at the same time
+// wait for each other.
+func (s *Service) createDeviceCA(ctx context.Context) (DeviceCertificates, error) {
+	s.createMu.Lock()
+	defer s.createMu.Unlock()
+	root, err := s.InitializeLocalCA(ctx)
 	if err != nil {
 		return DeviceCertificates{}, fmt.Errorf("device root CA: %w", err)
 	}
-	issuing, err := s.caCertificate(ctx, current.IssuingCACertificate, s.InitializeIssuingCA)
+	issuing, err := s.InitializeIssuingCA(ctx)
 	if err != nil {
 		return DeviceCertificates{}, fmt.Errorf("issuing CA: %w", err)
+	}
+	current, now, err := s.currentState(ctx)
+	if err != nil {
+		return DeviceCertificates{}, err
 	}
 	var device CertificateRecord
 	for _, record := range current.Certificates {
 		if record.SPIFFEID == s.config.Identity.SPIFFEID &&
 			record.Status == CertificateStatusActive &&
+			bytes.Equal(record.IssuerDER, issuing) &&
 			!now.Before(record.NotBefore) &&
 			now.Before(record.NotAfter) &&
 			record.NotAfter.After(device.NotAfter) {
@@ -617,22 +691,14 @@ func (s *Service) CreateDeviceCA(ctx context.Context) (DeviceCertificates, error
 	return DeviceCertificates{RootCA: root, IssuingCA: issuing, Device: device.DER}, nil
 }
 
-// caCertificate returns the CA certificate this service holds, or what
-// initialize returns if it holds none.
-func (s *Service) caCertificate(
-	ctx context.Context,
-	held []byte,
-	initialize func(context.Context) ([]byte, error),
-) ([]byte, error) {
-	if len(held) == 0 {
-		return initialize(ctx)
-	}
-	return held, nil
-}
-
 // Federate creates exactly one directed local-to-remote hub/spoke edge and a
 // TPM-signed cross-certificate. No reverse, transitive, authorization, or route
 // edge is inferred.
+//
+// Not built yet: the issuing CA below the device root CA. The cross-certificate
+// is still requested from the root, and armory refuses that profile. The public
+// snapshot (PublicStateView) has no field for the issuing CA's certificate,
+// without which a reader cannot check the machine's certificate.
 func (s *Service) Federate(
 	ctx context.Context,
 	state tls.ConnectionState,

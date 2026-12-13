@@ -36,6 +36,15 @@ func TestRunRejectsArguments(t *testing.T) {
 	}
 }
 
+func TestRunRefusesLifetimesInTheWrongOrder(t *testing.T) {
+	decided := lifetimes
+	defer func() { lifetimes = decided }()
+	lifetimes = admiralty.CertificateLifetimes{RootCA: time.Hour, IssuingCA: 2 * time.Hour, Device: time.Minute}
+	if err := run(nil); err == nil || errors.Is(err, socket.ErrNotActivated) {
+		t.Fatalf("run() = %v", err)
+	}
+}
+
 // untouchedKeys fails the test on any request to armory.
 type untouchedKeys struct{ t *testing.T }
 

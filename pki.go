@@ -8,13 +8,19 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"errors"
 	"fmt"
 	"math/big"
 	"net/url"
 	"time"
+
+	libp2pcrypto "github.com/libp2p/go-libp2p/core/crypto"
+	"google.golang.org/grpc/status"
 
 	"github.com/sovereignite/armory"
 )
@@ -72,10 +78,55 @@ func (f FederationMaterialProviderFunc) Fetch(
 	return f(ctx, local, remote, peer)
 }
 
-func caPublicKey(
+// keyManagerError names armory, the service behind admiralty that answered with
+// the error. The answer is about admiralty's own request, so its status code
+// must not reach the caller of admiralty as if it were about the caller's.
+type keyManagerError struct{ err error }
+
+func (e keyManagerError) Error() string {
+	var answer interface{ GRPCStatus() *status.Status }
+	if errors.As(e.err, &answer) {
+		return fmt.Sprintf(
+			"armory: %s: %s",
+			answer.GRPCStatus().Code(),
+			answer.GRPCStatus().Message(),
+		)
+	}
+	return "armory: " + e.err.Error()
+}
+
+func (e keyManagerError) Unwrap() error { return e.err }
+
+// namedKeyManager turns every error of a key manager into a keyManagerError.
+type namedKeyManager struct{ keys CertificateKeyManager }
+
+func (m namedKeyManager) Metadata(
+	ctx context.Context,
+	role armory.Role,
+) (armory.KeyMetadata, error) {
+	metadata, err := m.keys.Metadata(ctx, role)
+	if err != nil {
+		return armory.KeyMetadata{}, keyManagerError{err}
+	}
+	return metadata, nil
+}
+
+func (m namedKeyManager) IssueCertificate(
+	ctx context.Context,
+	request armory.CertificateRequest,
+) ([]byte, error) {
+	encoded, err := m.keys.IssueCertificate(ctx, request)
+	if err != nil {
+		return nil, keyManagerError{err}
+	}
+	return encoded, nil
+}
+
+func rolePublicKey(
 	ctx context.Context,
 	manager CertificateKeyManager,
 	role armory.Role,
+	purpose armory.KeyPurpose,
 ) (crypto.PublicKey, error) {
 	if isNil(manager) {
 		return nil, errors.New("certificate key manager is unavailable")
@@ -85,7 +136,7 @@ func caPublicKey(
 		return nil, fmt.Errorf("load the public key of %q: %w", role, err)
 	}
 	if metadata.Role != role ||
-		metadata.Purpose != armory.PurposeCertificateAuthority ||
+		metadata.Purpose != purpose ||
 		len(metadata.PublicKeyDER) == 0 {
 		return nil, fmt.Errorf("the key of %q has an invalid role or purpose", role)
 	}
@@ -94,6 +145,30 @@ func caPublicKey(
 		return nil, fmt.Errorf("parse the public key of %q: %w", role, err)
 	}
 	return publicKey, nil
+}
+
+// checkIdentityKey refuses an identity that does not belong to the machine's
+// identity key.
+func checkIdentityKey(publicKey crypto.PublicKey, identity DeviceIdentity) error {
+	var (
+		key libp2pcrypto.PubKey
+		err error
+	)
+	switch publicKey := publicKey.(type) {
+	case *ecdsa.PublicKey:
+		key, err = libp2pcrypto.ECDSAPublicKeyFromPubKey(*publicKey)
+	case ed25519.PublicKey:
+		key, err = libp2pcrypto.UnmarshalEd25519PublicKey(publicKey)
+	default:
+		err = fmt.Errorf("unsupported key type %T", publicKey)
+	}
+	if err != nil {
+		return fmt.Errorf("read the machine's identity key: %w", err)
+	}
+	if err := ValidatePublicKeyPeerIDConsistency(key, identity.PeerID); err != nil {
+		return fmt.Errorf("peer ID %s is not this machine's: %w", identity.PeerID, err)
+	}
+	return nil
 }
 
 // issueCA returns a certificate signed by the device root CA: the root's own
@@ -160,9 +235,11 @@ func issueCA(
 		certificate.KeyUsage != template.KeyUsage ||
 		certificate.MaxPathLen != template.MaxPathLen ||
 		certificate.MaxPathLenZero != template.MaxPathLenZero ||
-		certificate.Subject.String() != template.Subject.String() ||
 		!samePublicKey(certificate.PublicKey, publicKey) {
 		return nil, errors.New("the CA certificate does not match the request")
+	}
+	if err := checkNames(certificate, template); err != nil {
+		return nil, fmt.Errorf("the CA certificate does not match the request: %w", err)
 	}
 	return encoded, nil
 }
@@ -214,7 +291,7 @@ func issueMTLSLeaf(
 	if err := validateIssuedMTLSCertificate(
 		certificate,
 		parent,
-		identity,
+		template,
 		serial,
 		subjectPublicKey,
 		notBefore,
@@ -284,7 +361,7 @@ func issueCrossCertificate(
 func validateIssuedMTLSCertificate(
 	certificate *x509.Certificate,
 	parent *x509.Certificate,
-	identity DeviceIdentity,
+	template *x509.Certificate,
 	serial *big.Int,
 	subjectPublicKey crypto.PublicKey,
 	notBefore time.Time,
@@ -297,11 +374,11 @@ func validateIssuedMTLSCertificate(
 		certificate.IsCA ||
 		!certificate.BasicConstraintsValid ||
 		certificate.KeyUsage != x509.KeyUsageDigitalSignature ||
-		len(certificate.URIs) != 1 ||
-		certificate.URIs[0] == nil ||
-		certificate.URIs[0].String() != identity.SPIFFEID ||
 		!samePublicKey(certificate.PublicKey, subjectPublicKey) {
 		return errors.New("issued mTLS certificate does not match the authorized profile")
+	}
+	if err := checkNames(certificate, template); err != nil {
+		return fmt.Errorf("issued mTLS certificate does not match the authorized profile: %w", err)
 	}
 	if len(certificate.ExtKeyUsage) != 2 ||
 		!containsUsage(certificate.ExtKeyUsage, x509.ExtKeyUsageClientAuth) ||
@@ -312,6 +389,52 @@ func validateIssuedMTLSCertificate(
 	if certificate.NotBefore.Before(notBefore) ||
 		certificate.NotAfter.After(notAfter) {
 		return errors.New("issued mTLS certificate validity exceeds its grant")
+	}
+	return nil
+}
+
+// checkNames compares everything a certificate says about who it is for with the
+// request: the subject and the alternative names, of any kind. It also refuses
+// an extension that admiralty never asks for.
+func checkNames(certificate, template *x509.Certificate) error {
+	subject, err := asn1.Marshal(template.Subject.ToRDNSequence())
+	if err != nil {
+		return fmt.Errorf("marshal the requested subject: %w", err)
+	}
+	if !bytes.Equal(certificate.RawSubject, subject) {
+		return fmt.Errorf("the subject is %q", certificate.Subject)
+	}
+	var uris []asn1.RawValue
+	for _, uri := range template.URIs {
+		uris = append(uris, asn1.RawValue{
+			Class: asn1.ClassContextSpecific,
+			Tag:   6, // uniformResourceIdentifier, RFC 5280 section 4.2.1.6
+			Bytes: []byte(uri.String()),
+		})
+	}
+	names, err := asn1.Marshal(uris)
+	if err != nil {
+		return fmt.Errorf("marshal the requested alternative names: %w", err)
+	}
+	found := false
+	for _, extension := range certificate.Extensions {
+		switch extension.Id.String() {
+		case "2.5.29.17": // subject alternative name
+			found = true
+			if len(uris) == 0 || !bytes.Equal(extension.Value, names) {
+				return errors.New("it has other alternative names")
+			}
+		case "2.5.29.14", // subject key identifier
+			"2.5.29.15", // key usage
+			"2.5.29.19", // basic constraints
+			"2.5.29.35", // authority key identifier
+			"2.5.29.37": // extended key usage
+		default:
+			return fmt.Errorf("it has the extension %s", extension.Id)
+		}
+	}
+	if !found && len(uris) != 0 {
+		return errors.New("it has no alternative name")
 	}
 	return nil
 }

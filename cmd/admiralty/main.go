@@ -34,6 +34,9 @@ func run(arguments []string) error {
 	if len(arguments) != 0 {
 		return fmt.Errorf("unexpected arguments: %v", arguments)
 	}
+	if err := lifetimes.Validate(); err != nil {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 

@@ -23,8 +23,9 @@ import (
 )
 
 // TrustServer implements the sovereignite.v1.Trust gRPC service by delegating
-// to the trust domain Service. Every RPC a remote peer uses extracts the mTLS
-// peer from the gRPC transport credentials and forwards it to the domain layer.
+// to the trust domain Service. CreateDeviceCA is for the setup process on this
+// machine. Every other RPC extracts the mTLS peer from the gRPC transport
+// credentials and forwards it to the domain layer.
 type TrustServer struct {
 	pb.UnimplementedTrustServer
 
@@ -61,7 +62,7 @@ func (s *TrustServer) CreateDeviceCA(
 	if err != nil {
 		return nil, err
 	}
-	certificates, err := service.CreateDeviceCA(ctx)
+	certificates, err := service.createDeviceCA(ctx)
 	if err != nil {
 		return nil, translateError(err)
 	}
@@ -81,27 +82,35 @@ func (s *TrustServer) CreateDeviceCA(
 	}, nil
 }
 
+// serviceFor authorizes the caller of CreateDeviceCA and returns the service for
+// the identity in the request. The first authorized call opens it.
 func (s *TrustServer) serviceFor(
 	ctx context.Context,
 	identity DeviceIdentity,
 ) (*Service, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.service == nil {
-		service, err := s.open(ctx, identity)
+	service := s.service
+	if service == nil {
+		var err error
+		service, err = s.open(ctx, identity)
 		if err != nil {
 			return nil, translateError(err)
 		}
-		s.service = service
 	}
-	if s.service.config.Identity != identity {
+	// A refused caller neither sets this machine's identity nor learns it.
+	if err := service.AuthorizeSetup(ctx); err != nil {
+		return nil, translateError(err)
+	}
+	if service.config.Identity != identity {
 		return nil, status.Errorf(
 			codes.FailedPrecondition,
 			"this machine already is %s",
-			s.service.config.Identity.PeerID,
+			service.config.Identity.PeerID,
 		)
 	}
-	return s.service, nil
+	s.service = service
+	return service, nil
 }
 
 func (s *TrustServer) opened() (*Service, error) {
@@ -145,20 +154,20 @@ func (s *TrustServer) AdoptDevice(
 }
 
 // GetTrustRelationships returns every currently authorized relationship and
-// federation edge.
+// federation edge to an adopted principal.
 func (s *TrustServer) GetTrustRelationships(
 	ctx context.Context,
 	_ *emptypb.Empty,
 ) (*pb.TrustRelationshipsResponse, error) {
+	state, err := tlsConnectionState(ctx)
+	if err != nil {
+		return nil, status.Error(codes.Unauthenticated, err.Error())
+	}
 	service, err := s.opened()
 	if err != nil {
 		return nil, err
 	}
-	relationships, err := service.GetTrustRelationships()
-	if err != nil {
-		return nil, translateError(err)
-	}
-	federations, err := service.GetFederations()
+	relationships, federations, err := service.ListTrustRelationships(ctx, state)
 	if err != nil {
 		return nil, translateError(err)
 	}
@@ -284,10 +293,10 @@ func timeToProto(t time.Time) *timestamppb.Timestamp {
 	return timestamppb.New(t)
 }
 
-// translateError maps domain errors to canonical gRPC status codes. An error
-// that another service answered with keeps that service's code. The mapping is
-// intentionally conservative: every unmapped error becomes Internal to avoid
-// leaking implementation details.
+// translateError maps domain errors to canonical gRPC status codes. The mapping
+// is intentionally conservative: every unmapped error becomes Internal, so that
+// it does not look like the caller's mistake. That includes every error of
+// armory, which names armory and the code it answered with.
 func translateError(err error) error {
 	switch {
 	case err == nil:
@@ -295,6 +304,8 @@ func translateError(err error) error {
 	case errors.Is(err, ErrNotAuthorized),
 		errors.Is(err, ErrAuthorizationUnavailable):
 		return status.Error(codes.PermissionDenied, err.Error())
+	case errors.Is(err, ErrMismatchedPublicKey):
+		return status.Error(codes.InvalidArgument, err.Error())
 	case errors.Is(err, ErrRevisionConflict):
 		return status.Error(codes.Aborted, err.Error())
 	case errors.Is(err, ErrReplay):
@@ -306,9 +317,6 @@ func translateError(err error) error {
 		errors.Is(err, ErrPublicationSchemaUnavailable):
 		return status.Error(codes.Unavailable, err.Error())
 	default:
-		if answered, ok := status.FromError(err); ok {
-			return answered.Err()
-		}
 		return status.Error(codes.Internal, fmt.Sprintf("trust: %v", err))
 	}
 }

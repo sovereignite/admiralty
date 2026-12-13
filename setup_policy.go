@@ -16,10 +16,10 @@ import (
 // Authorize in the same call.
 const setupGrantLifetime = time.Minute
 
-// SetupPolicy authorizes the three operations of CreateDeviceCA for a caller on
+// SetupPolicy authorizes CreateDeviceCA and its three certificates for a caller on
 // this machine's own socket: sovereignite-admiralty.socket gives that socket
 // to root alone, and sovereignite-setup runs as root. It denies every other
-// operation, and these three for a caller on any other transport.
+// operation, and these for a caller on any other transport.
 type SetupPolicy struct {
 	// Lifetimes is how long the three certificates are valid. Without all three
 	// none is created.
@@ -32,7 +32,10 @@ func (p SetupPolicy) Authorize(
 	intent AuthorizationIntent,
 ) (AuthorizationGrant, error) {
 	switch intent.Operation {
-	case OperationInitializeCA, OperationInitializeIssuingCA, OperationIssueMTLSCertificate:
+	case OperationCreateDeviceCA,
+		OperationInitializeCA,
+		OperationInitializeIssuingCA,
+		OperationIssueMTLSCertificate:
 	default:
 		return AuthorizationGrant{}, ErrAuthorizationUnavailable
 	}

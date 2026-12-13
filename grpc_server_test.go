@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"net"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -116,48 +117,68 @@ func TestGRPCGetTrustRelationshipsSuccess(t *testing.T) {
 		_ context.Context,
 		intent AuthorizationIntent,
 	) (AuthorizationGrant, error) {
-		grant := grantFor(intent, "grpc_get_rels_0001")
+		grant := grantFor(intent, "grpc_get_rels_"+string(intent.Operation))
 		grant.OwnershipRole = OwnershipRoleOwner
 		grant.RelationshipPhase = RelationshipPhaseAuthorized
 		return grant, nil
 	})
 	service, _, _, _ := newTestService(t, local, nil, policy, nil)
 	server := NewTrustServer(service)
+	owner := testTLSState(t, remote, remotePrivate)
 	_, err := service.AdoptDevice(
 		context.Background(),
-		testTLSState(t, remote, remotePrivate),
+		owner,
 		local.PeerID,
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := server.GetTrustRelationships(
-		context.Background(),
-		&emptypb.Empty{},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(resp.Relationships) != 1 {
-		t.Fatalf("relationships = %d, want 1", len(resp.Relationships))
+	stranger, strangerPrivate := testIdentity(t)
+	for name, test := range map[string]struct {
+		ctx  context.Context
+		want codes.Code
+	}{
+		"the owner":        {peerContextWithTLS(owner), codes.OK},
+		"another device":   {peerContextWithTLS(testTLSState(t, stranger, strangerPrivate)), codes.PermissionDenied},
+		"the local socket": {callerContext(&net.UnixAddr{Net: "unix"}), codes.Unauthenticated},
+		"no caller":        {t.Context(), codes.Unauthenticated},
+	} {
+		resp, err := server.GetTrustRelationships(test.ctx, &emptypb.Empty{})
+		if status.Code(err) != test.want {
+			t.Errorf("GetTrustRelationships() for %s = %v, want %v", name, err, test.want)
+		}
+		if want := test.want == codes.OK; want != (len(resp.GetRelationships()) == 1) {
+			t.Errorf("%s got %d relationships", name, len(resp.GetRelationships()))
+		}
 	}
 }
 
-func TestGRPCGetTrustRelationshipsEmpty(t *testing.T) {
+// A policy that allows nothing also refuses the owner, as for the other calls.
+func TestGRPCGetTrustRelationshipsAsksThePolicy(t *testing.T) {
 	t.Parallel()
 
 	local, _ := testIdentity(t)
-	service, _, _, _ := newTestService(t, local, nil, nil, nil)
-	server := NewTrustServer(service)
-	resp, err := server.GetTrustRelationships(
-		context.Background(),
-		&emptypb.Empty{},
-	)
-	if err != nil {
+	owner, ownerPrivate := testIdentity(t)
+	policy := AuthorizationPolicyFunc(func(
+		ctx context.Context,
+		intent AuthorizationIntent,
+	) (AuthorizationGrant, error) {
+		if intent.Operation != OperationAdopt {
+			return SetupPolicy{}.Authorize(ctx, intent)
+		}
+		grant := grantFor(intent, "grpc_list_adopt_001")
+		grant.OwnershipRole = OwnershipRoleOwner
+		grant.RelationshipPhase = RelationshipPhaseAuthorized
+		return grant, nil
+	})
+	service, _, _, _ := newTestService(t, local, nil, policy, nil)
+	state := testTLSState(t, owner, ownerPrivate)
+	if _, err := service.AdoptDevice(t.Context(), state, local.PeerID); err != nil {
 		t.Fatal(err)
 	}
-	if len(resp.Relationships) != 0 {
-		t.Fatalf("relationships = %d, want 0", len(resp.Relationships))
+	_, err := NewTrustServer(service).GetTrustRelationships(peerContextWithTLS(state), &emptypb.Empty{})
+	if status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("GetTrustRelationships() = %v, want PermissionDenied", err)
 	}
 }
 

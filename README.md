@@ -20,10 +20,18 @@ program asks the `armory` service for keys and certificates over its socket and
 never opens the TPM or HSM.
 
 `SetupPolicy` authorizes `CreateDeviceCA` and nothing else, for a caller on that
-socket; the socket unit admits root alone. The lifetimes of the three
-certificates are separate values, `lifetimes` in `cmd/admiralty/main.go`. None is
-set, so the call returns `ErrCertificateLifetimeUnset` with the names of the
-missing ones, before it asks `armory` for anything.
+socket; the socket unit admits root alone. Every call is authorized before it
+gets an answer. The IPNS name and peer ID must be those of `armory`'s identity
+key, because `armory` keeps the first root certificate with the name it has. An
+error of `armory` has the code `Internal` and starts with `armory:` and the code
+`armory` answered with. The other calls need a client certificate of an adopted
+device, and `SetupPolicy` refuses them.
+
+The lifetimes of the three certificates are separate values, `lifetimes` in
+`cmd/admiralty/main.go`. None is set, so the call returns
+`ErrCertificateLifetimeUnset` with the names of the missing ones, before it asks
+`armory` for anything. The program does not start with a lifetime longer than that
+of the certificate above it.
 
 The program writes no files: its record lives as long as the process. `armory`
 keeps the two CA certificates and returns them after every start; only the
@@ -49,10 +57,12 @@ creates group-writable temp directories and the security checks reject them.
 
 ## Deploy
 
-- `kubernetes/sovereignite.io/trust/` — kustomize manifests (DaemonSet,
-  namespace, service account).
-- `.ko.yaml` — ko build entry (`main: ./cmd/trust`, static, `CGO_ENABLED=0`).
-- `os/systemd/sovereignite-admiralty.{socket,service}` — systemd units.
+`os/systemd/sovereignite-admiralty.{socket,service}` are the systemd units. The
+program runs only under them.
+
+`kubernetes/sovereignite.io/admiralty/` and `.ko.yaml` are from an earlier version
+and do not work: the DaemonSet passes arguments that the program refuses, and
+`.ko.yaml` names `./cmd/trust`, which does not exist.
 
 ## License
 
