@@ -27,7 +27,7 @@ import (
 	pb "github.com/sovereignite/signal/v1"
 )
 
-func TestCreateDeviceCAKeepsTheCAsAndRenewsTheMachineCertificate(t *testing.T) {
+func TestTwoCallsOfCreateDeviceCASignTheMachineCertificateOnce(t *testing.T) {
 	local, localPrivate := testIdentity(t)
 	manager := newSoftwareKeyManager(t, localPrivate)
 	policy := AuthorizationPolicyFunc(func(
@@ -90,10 +90,10 @@ func TestCreateDeviceCAKeepsTheCAsAndRenewsTheMachineCertificate(t *testing.T) {
 		!bytes.Equal(first.GetIssuingCaCertificateDer(), second.GetIssuingCaCertificateDer()) {
 		t.Fatal("the second call returned other CA certificates")
 	}
-	if bytes.Equal(first.GetDeviceCertificateDer(), second.GetDeviceCertificateDer()) {
-		t.Fatal("the second call returned the same machine certificate")
+	if !bytes.Equal(first.GetDeviceCertificateDer(), second.GetDeviceCertificateDer()) {
+		t.Error("the second call returned another machine certificate")
 	}
-	if manager.signed[armory.RoleDeviceRootCA] != 2 || manager.signed[armory.RoleDeviceIssuingCA] != 2 {
+	if manager.signed[armory.RoleDeviceRootCA] != 2 || manager.signed[armory.RoleDeviceIssuingCA] != 1 {
 		t.Fatalf("signed %v", manager.signed)
 	}
 

@@ -724,7 +724,7 @@ func (s *Service) IssueLocalMTLSCertificate(ctx context.Context) ([]byte, error)
 			if _, exists := next.Certificates[record.ID]; exists {
 				return errors.New("issued certificate already exists")
 			}
-			// Every call of CreateDeviceCA adds one, so drop those that have ended.
+			// Every renewal adds one, so drop those that have ended.
 			// A revocation refers to the record of its certificate.
 			maps.DeleteFunc(next.Certificates, func(_ string, old CertificateRecord) bool {
 				return old.SPIFFEID == record.SPIFFEID &&
@@ -778,10 +778,10 @@ func (s *Service) AuthorizeSetup(ctx context.Context) error {
 	return checkIdentityKey(publicKey, s.config.Identity)
 }
 
-// CreateDeviceCA returns the device root CA, the issuing CA below it and a new
-// mTLS certificate for the machine. The key manager keeps the two CA
-// certificates. One that has passed two thirds of its life is renewed with the
-// same key, the root before the issuing CA.
+// CreateDeviceCA returns the device root CA, the issuing CA below it and the
+// machine's mTLS certificate. The key manager keeps the two CA certificates, and
+// the record keeps the machine's. One that has passed two thirds of its life is
+// renewed with the same key, the root before the issuing CA.
 func (s *Service) CreateDeviceCA(ctx context.Context) (DeviceCertificates, error) {
 	if err := s.AuthorizeSetup(ctx); err != nil {
 		return DeviceCertificates{}, err
@@ -806,13 +806,43 @@ func (s *Service) createDeviceCA(ctx context.Context) (DeviceCertificates, error
 	if err != nil {
 		return DeviceCertificates{}, fmt.Errorf("issuing CA: %w", err)
 	}
-	device, err := s.IssueLocalMTLSCertificate(ctx)
+	device, err := s.recordedDeviceCertificate(ctx, issuing)
+	if err == nil && device == nil {
+		device, err = s.IssueLocalMTLSCertificate(ctx)
+	}
 	if err != nil {
 		return DeviceCertificates{}, fmt.Errorf("device certificate: %w", err)
 	}
 	certificates := DeviceCertificates{RootCA: root, IssuingCA: issuing, Device: device}
 	s.created.Store(&certificates)
 	return certificates, nil
+}
+
+// recordedDeviceCertificate returns the machine's certificate in the record, or nil
+// if there is none for the identity key from the issuing CA's key, or if it is due
+// for renewal. It does not ask the key manager.
+func (s *Service) recordedDeviceCertificate(ctx context.Context, issuingDER []byte) ([]byte, error) {
+	current, now, err := s.currentState(ctx)
+	if err != nil {
+		return nil, err
+	}
+	issuing, err := x509.ParseCertificate(issuingDER)
+	if err != nil {
+		return nil, fmt.Errorf("parse issuing CA: %w", err)
+	}
+	for _, record := range current.Certificates {
+		certificate, err := x509.ParseCertificate(record.DER)
+		if err != nil {
+			return nil, fmt.Errorf("parse the recorded certificate: %w", err)
+		}
+		if record.Status == CertificateStatusActive &&
+			checkIdentityKey(certificate.PublicKey, s.config.Identity) == nil &&
+			certificate.CheckSignatureFrom(issuing) == nil &&
+			!renewalDue(certificate, now) {
+			return record.DER, nil
+		}
+	}
+	return nil, nil
 }
 
 // Federate creates exactly one directed local-to-remote hub/spoke edge and a

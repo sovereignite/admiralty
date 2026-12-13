@@ -186,8 +186,8 @@ func checkIdentityKey(publicKey crypto.PublicKey, identity DeviceIdentity) error
 	return nil
 }
 
-// renewalDue reports whether a CA certificate has passed two thirds of its life.
-// armory renews none before that.
+// renewalDue reports whether a certificate has passed two thirds of its life.
+// armory renews no CA certificate before that.
 func renewalDue(certificate *x509.Certificate, now time.Time) bool {
 	return certificate.NotAfter.Sub(now) <=
 		certificate.NotAfter.Sub(certificate.NotBefore)/3

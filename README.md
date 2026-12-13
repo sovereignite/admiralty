@@ -52,18 +52,17 @@ The lifetimes of the certificates are separate values, `lifetimes` in
 and for the mesh CA, 24 hours for the machine's own. The program does not start with
 a lifetime longer than a third of that of the certificate above it.
 
-The machine renews its own three by calling `CreateDeviceCA` again. Every call
-returns a new certificate for the machine. A CA certificate that has passed two
-thirds of its life is renewed with the same key, the root first; otherwise `armory`
-returns the one it keeps and the root key signs nothing. Because the keys and names
-stay, a certificate signed before a renewal is also valid under the renewed CA. A
-machine that was off for longer than a CA certificate's life renews it with the next
-call.
+The machine renews its own three by calling `CreateDeviceCA` again. A certificate that
+has passed two thirds of its life is renewed with the same key, the root first.
+Otherwise `armory` returns the CA certificates it keeps, the machine's own comes from
+the program's record, and no key signs anything. Because the keys and names stay, a
+certificate signed before a renewal is also valid under the renewed CA. A machine that
+was off for longer than a CA certificate's life renews it with the next call.
 
 `/var/lib/sovereignite/admiralty/trust.json` is the program's own record, with the
-machine's owner and the mesh CA's certificate. No other service reads it. When the
-machine gets new keys and with them a new identity, the next `CreateDeviceCA` starts a
-new record. The owner stays, the old certificates do not. `armory` keeps the
+machine's owner, its certificate and that of the mesh CA. No other service reads it.
+When the machine gets new keys and with them a new identity, the next `CreateDeviceCA`
+starts a new record. The owner stays, the old certificates do not. `armory` keeps the
 certificates of the root and the issuing CA and returns them after every start.
 
 Sibling modules
