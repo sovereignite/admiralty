@@ -150,6 +150,10 @@ func TestCreateDeviceCAAuthorizesEveryCall(t *testing.T) {
 			}
 		}
 	}
+	record, err := server.config.Store.Load()
+	if err != nil || record.Identity != local || len(record.Certificates) != 1 {
+		t.Errorf("a refused call changed the record: %v, %v", record.Identity, err)
+	}
 }
 
 func TestARefusedCallDoesNotSetTheIdentity(t *testing.T) {
@@ -229,6 +233,69 @@ func TestAnErrorOfArmoryIsNotTheCallersMistake(t *testing.T) {
 				t.Errorf("CreateDeviceCA() after %s from %s = %v", code, call, err)
 			}
 		}
+	}
+}
+
+func TestTheUserHasToPrepareOrUnlockTheKeyHardware(t *testing.T) {
+	local, localPrivate := testIdentity(t)
+	for _, reason := range []pb.ErrorReason{
+		pb.ErrorReason_ERROR_REASON_KEY_HARDWARE_NOT_PREPARED,
+		pb.ErrorReason_ERROR_REASON_KEY_HARDWARE_LOCKED,
+	} {
+		refusal := pb.NewError(codes.FailedPrecondition, "the reason", &pb.ErrorDetail{Reason: reason})
+		issuing := newSoftwareKeyManager(t, localPrivate)
+		issuing.issueErr = refusal
+		for call, manager := range map[string]CertificateKeyManager{
+			"Metadata":         refusingKeyManager{newSoftwareKeyManager(t, localPrivate), refusal},
+			"IssueCertificate": issuing,
+		} {
+			client := startTrust(t, manager, unixListener(t))
+			_, err := client.CreateDeviceCA(t.Context(), deviceCARequest(local))
+			if status.Code(err) != codes.FailedPrecondition ||
+				pb.ErrorDetailOf(err).GetReason() != reason ||
+				!strings.Contains(status.Convert(err).Message(), "armory: FailedPrecondition: the reason") {
+				t.Errorf("CreateDeviceCA() after %v from %s = %v", reason, call, err)
+			}
+		}
+	}
+}
+
+// The user can erase the key hardware from the application while admiralty runs.
+func TestCreateDeviceCAAfterTheKeyHardwareWasErased(t *testing.T) {
+	machine := newNetworkMachine(t)
+	machine.createDeviceCA(t)
+	before := machine.identity
+	identity, keys := hsmMachine(t)
+	if _, err := machine.setup.CreateDeviceCA(
+		t.Context(),
+		deviceCARequest(identity),
+	); status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), before.PeerID) {
+		t.Errorf("CreateDeviceCA() for another machine = %v", err)
+	}
+
+	machine.keys.keys, machine.keys.kept = keys.keys, keys.kept
+	machine.identity = identity
+	created := machine.createDeviceCA(t)
+	root, err := x509.ParseCertificate(created.GetCaCertificateDer())
+	if err != nil || root.Subject.CommonName != identity.TrustDomain {
+		t.Errorf("the root after the keys were erased is %v, %v", root, err)
+	}
+	if _, err := machine.setup.CreateDeviceCA(t.Context(), deviceCARequest(before)); err == nil {
+		t.Error("CreateDeviceCA() still accepts the machine's old identity")
+	}
+	owner, key := testIdentity(t)
+	if _, err := machine.adopt(t, machine.dial(t, owner, key)); err != nil {
+		t.Errorf("AdoptDevice() with the new identity = %v", err)
+	}
+
+	// With an owner the record stays.
+	another, keys := hsmMachine(t)
+	machine.keys.keys, machine.keys.kept = keys.keys, keys.kept
+	if _, err := machine.setup.CreateDeviceCA(t.Context(), deviceCARequest(another)); err == nil {
+		t.Error("CreateDeviceCA() replaced the record of an adopted machine")
+	}
+	if got := ownerOf(t, machine.setup); got != owner.SPIFFEID {
+		t.Errorf("the owner is %q, want %q", got, owner.SPIFFEID)
 	}
 }
 

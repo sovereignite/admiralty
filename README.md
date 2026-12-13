@@ -24,7 +24,8 @@ socket unit gives to root alone, and `AdoptDevice` for the user's application. E
 other operation is refused. Every call is authorized before it gets an answer. The IPNS name and peer ID must be those of `armory`'s identity
 key, because `armory` keeps the first root certificate with the name it has. An
 error of `armory` has the code `Internal` and starts with `armory:` and the code
-`armory` answered with.
+`armory` answered with. Only if the user has to prepare or unlock the key hardware
+first, the code is `FailedPrecondition`, and the error has `armory`'s reason.
 
 `AdoptDevice` makes the user's application the owner of a machine that has none.
 The owner is the application's key: it gets the same answer again, also with a

@@ -82,7 +82,8 @@ func (s *TrustServer) CreateDeviceCA(
 }
 
 // serviceFor authorizes the caller of CreateDeviceCA and returns the service for
-// the identity in the request. The first authorized call opens it.
+// the identity in the request. The first authorized call opens it, and the first one
+// after the key hardware was erased opens another.
 func (s *TrustServer) serviceFor(
 	ctx context.Context,
 	identity DeviceIdentity,
@@ -90,6 +91,20 @@ func (s *TrustServer) serviceFor(
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	service := s.service
+	if service != nil && service.config.Identity != identity {
+		err := service.AuthorizeSetup(ctx)
+		if err == nil {
+			return nil, status.Errorf(
+				codes.FailedPrecondition,
+				"this machine already is %s",
+				service.config.Identity.PeerID,
+			)
+		}
+		if !errors.Is(err, ErrMismatchedPublicKey) {
+			return nil, translateError(err)
+		}
+		service = nil
+	}
 	if service == nil {
 		config := s.config
 		config.Identity = identity
@@ -106,13 +121,6 @@ func (s *TrustServer) serviceFor(
 	// call with another identity replaces the record that Open has started.
 	if err := service.AuthorizeSetup(ctx); err != nil {
 		return nil, translateError(err)
-	}
-	if service.config.Identity != identity {
-		return nil, status.Errorf(
-			codes.FailedPrecondition,
-			"this machine already is %s",
-			service.config.Identity.PeerID,
-		)
 	}
 	s.service = service
 	return service, nil
@@ -308,8 +316,14 @@ func timeToProto(t time.Time) *timestamppb.Timestamp {
 // translateError maps domain errors to canonical gRPC status codes. The mapping
 // is intentionally conservative: every unmapped error becomes Internal, so that
 // it does not look like the caller's mistake. That includes every error of
-// armory, which names armory and the code it answered with.
+// armory, which names armory and the code it answered with. Only that the user
+// has to prepare or unlock the key hardware is passed on with its reason.
 func translateError(err error) error {
+	switch detail := pb.ErrorDetailOf(err); detail.GetReason() {
+	case pb.ErrorReason_ERROR_REASON_KEY_HARDWARE_NOT_PREPARED,
+		pb.ErrorReason_ERROR_REASON_KEY_HARDWARE_LOCKED:
+		return pb.NewError(codes.FailedPrecondition, err.Error(), detail)
+	}
 	switch {
 	case err == nil:
 		return nil
