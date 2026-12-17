@@ -4,6 +4,8 @@
 [Unit]
 Description=Sovereignite trust and adoption service
 Requires=sovereignite-admiralty.socket
+Requires=sovereignite-armory.socket
+After=sovereignite-armory.socket
 
 [Service]
 ExecStart=/usr/bin/sovereignite-admiralty
