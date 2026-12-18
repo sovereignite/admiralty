@@ -5,6 +5,7 @@
 package admiralty
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -309,13 +310,24 @@ func (m *softwareKeyManager) Metadata(
 	}, nil
 }
 
-func (m *softwareKeyManager) SignHandshake(_ context.Context, transcriptHash []byte) ([]byte, error) {
-	return crypto.SignMessage(
-		m.keys[armory.RoleDeviceIPNSIdentity],
-		rand.Reader,
-		slices.Concat([]byte(strings.Repeat(" ", 64)+"TLS 1.3, server CertificateVerify\x00"), transcriptHash),
-		crypto.SHA256,
-	)
+// SignHandshake signs with the key it is given, as armory does, and refuses a key it
+// does not have.
+func (m *softwareKeyManager) SignHandshake(_ context.Context, key, transcriptHash []byte) ([]byte, error) {
+	for _, private := range m.keys {
+		der, err := x509.MarshalPKIXPublicKey(private.Public())
+		if err != nil {
+			return nil, err
+		}
+		if bytes.Equal(der, key) {
+			return crypto.SignMessage(
+				private,
+				rand.Reader,
+				slices.Concat([]byte(strings.Repeat(" ", 64)+"TLS 1.3, server CertificateVerify\x00"), transcriptHash),
+				crypto.SHA256,
+			)
+		}
+	}
+	return nil, errors.New("the key manager has no such key")
 }
 
 func (m *softwareKeyManager) certificate(_ context.Context, role armory.Role) ([]byte, error) {

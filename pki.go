@@ -34,9 +34,6 @@ const profileCrossCertificate = "sovereignite-federation-cross-certificate-v1"
 type CertificateKeyManager interface {
 	Metadata(context.Context, armory.Role) (armory.KeyMetadata, error)
 	IssueCertificate(context.Context, armory.CertificateRequest) ([]byte, error)
-	// SignHandshake signs the handshake of a TLS 1.3 server with the machine's
-	// identity key.
-	SignHandshake(ctx context.Context, transcriptHash []byte) ([]byte, error)
 }
 
 // FederationMaterial contains verified public remote CA input supplied by the
@@ -124,17 +121,6 @@ func (m namedKeyManager) IssueCertificate(
 		return nil, keyManagerError{err}
 	}
 	return encoded, nil
-}
-
-func (m namedKeyManager) SignHandshake(
-	ctx context.Context,
-	transcriptHash []byte,
-) ([]byte, error) {
-	signature, err := m.keys.SignHandshake(ctx, transcriptHash)
-	if err != nil {
-		return nil, keyManagerError{err}
-	}
-	return signature, nil
 }
 
 func rolePublicKey(

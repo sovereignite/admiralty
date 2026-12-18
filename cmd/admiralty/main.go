@@ -18,6 +18,7 @@ import (
 
 	"github.com/sovereignite/admiralty"
 	"github.com/sovereignite/armory"
+	"github.com/sovereignite/signal/network"
 	"github.com/sovereignite/signal/socket"
 	pb "github.com/sovereignite/signal/v1"
 	"google.golang.org/grpc"
@@ -55,18 +56,24 @@ func run(arguments []string, path string) error {
 	if err != nil {
 		return err
 	}
-	return serve(ctx, configuration(record, armory.NewClient(keys), lifetimes), socket.Serve)
+	return serve(
+		ctx,
+		configuration(record, armory.NewClient(keys), lifetimes),
+		network.Sign(pb.NewKeysClient(keys)),
+		socket.Serve,
+	)
 }
 
 // serve answers calls on the Unix socket until ctx ends. OpenPort opens the old
-// network port, which answers no call.
+// network port, which answers no call. sign is armory's SignHandshake.
 func serve(
 	ctx context.Context,
 	config admiralty.ServiceConfig,
+	sign func(ctx context.Context, key, transcriptHash []byte) ([]byte, error),
 	onSocket func(context.Context, func(*grpc.Server)) error,
 ) error {
 	trust := admiralty.NewTrustServerForSetup(config)
-	port, err := trust.NewPort()
+	port, err := trust.NewPort(sign)
 	if err != nil {
 		return err
 	}

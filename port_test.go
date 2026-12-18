@@ -5,9 +5,12 @@
 package admiralty
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
 	"net"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +21,7 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	"github.com/sovereignite/armory"
+	"github.com/sovereignite/signal/network"
 	pb "github.com/sovereignite/signal/v1"
 )
 
@@ -267,5 +271,40 @@ func TestNobodyOwnsTheMachineOnlyIfTheRecordSaysSo(t *testing.T) {
 	answer, err := NewTrustServerForSetup(config).GetOwner(t.Context(), &emptypb.Empty{})
 	if status.Code(err) != codes.Internal || answer != nil {
 		t.Errorf("GetOwner() without a readable record = %v, %v", answer, err)
+	}
+}
+
+// The port shows the machine's certificate, and armory signs the handshake with the
+// key it is given: the key of that certificate.
+func TestThePortSignsWithTheKeyOfTheMachinesCertificate(t *testing.T) {
+	machine := newNetworkMachine(t)
+	created := machine.createDeviceCA(t)
+	port, err := machine.server.NewPort(machine.keys.SignHandshake, func(config *network.Config) {
+		config.Listen = func() (net.Listener, error) { return net.Listen("tcp", "127.0.0.1:0") }
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer port.Close()
+	number, err := port.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	application, private := testIdentity(t)
+	connection, err := tls.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(int(number))), &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		// The certificate is compared below. Its dates are those of the tests' clock.
+		InsecureSkipVerify: true,
+		Certificates: []tls.Certificate{{
+			Certificate: [][]byte{applicationCertificate(t, application, private).Raw},
+			PrivateKey:  private,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("the handshake with the port: %v", err)
+	}
+	defer func() { _ = connection.Close() }()
+	if shown := connection.ConnectionState().PeerCertificates[0].Raw; !bytes.Equal(shown, created.GetDeviceCertificateDer()) {
+		t.Error("the port shows another certificate than the machine's")
 	}
 }

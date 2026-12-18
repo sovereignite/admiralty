@@ -19,8 +19,13 @@ import (
 // NewPort returns the old TCP port, which answers no call any more: the user's
 // application calls sovereignite-setup, which calls AdoptDevice on the socket. A
 // connection gets the certificates of the last CreateDeviceCA call, and fails before
-// the first one. change is for tests, which call over the loopback interface.
-func (s *TrustServer) NewPort(change ...func(*network.Config)) (*network.Port, error) {
+// the first one. sign is armory's SignHandshake: it gets the key of the machine's
+// certificate, which is the identity key. change is for tests, which call over the
+// loopback interface.
+func (s *TrustServer) NewPort(
+	sign func(ctx context.Context, key, transcriptHash []byte) ([]byte, error),
+	change ...func(*network.Config),
+) (*network.Port, error) {
 	config := network.Config{
 		Service: "admiralty",
 		// Without a registered service every call is Unimplemented. Calls must not be
@@ -29,7 +34,7 @@ func (s *TrustServer) NewPort(change ...func(*network.Config)) (*network.Port, e
 		Calls:    []string{pb.Trust_AdoptDevice_FullMethodName},
 		Certificate: network.MachineCertificate(
 			func(context.Context) ([][]byte, error) { return s.machineCertificate() },
-			s.signHandshake,
+			sign,
 		),
 		Owner: func(context.Context) (string, error) { return s.owner() },
 	}
@@ -62,14 +67,6 @@ func (s *TrustServer) machineCertificate() ([][]byte, error) {
 		return nil, status.Error(codes.FailedPrecondition, "the machine has no certificate yet")
 	}
 	return [][]byte{certificates.Device, certificates.IssuingCA}, nil
-}
-
-func (s *TrustServer) signHandshake(ctx context.Context, transcriptHash []byte) ([]byte, error) {
-	service, err := s.opened()
-	if err != nil {
-		return nil, err
-	}
-	return service.config.KeyManager.SignHandshake(ctx, transcriptHash)
 }
 
 // GetOwner returns who owns the machine. It only reads admiralty's record, so it

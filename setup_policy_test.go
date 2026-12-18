@@ -147,11 +147,6 @@ func (m untouchedKeyManager) Metadata(context.Context, armory.Role) (armory.KeyM
 	return armory.KeyMetadata{}, errors.New("unexpected")
 }
 
-func (m untouchedKeyManager) SignHandshake(context.Context, []byte) ([]byte, error) {
-	m.t.Error("the key manager was asked for a signature")
-	return nil, errors.New("unexpected")
-}
-
 func (m untouchedKeyManager) IssueCertificate(
 	context.Context,
 	armory.CertificateRequest,

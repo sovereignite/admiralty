@@ -179,7 +179,7 @@ func (k untouchedKeys) IssueCertificate(context.Context, armory.CertificateReque
 	return nil, errors.New("unexpected")
 }
 
-func (k untouchedKeys) SignHandshake(context.Context, []byte) ([]byte, error) {
+func (k untouchedKeys) SignHandshake(context.Context, []byte, []byte) ([]byte, error) {
 	k.t.Error("armory was asked for a signature")
 	return nil, errors.New("unexpected")
 }
@@ -287,7 +287,8 @@ func TestTheNetworkPortOpensOnceAndClosesAtTheEnd(t *testing.T) {
 	ctx, stop := context.WithCancel(t.Context())
 	ended := make(chan error, 1)
 	go func() {
-		ended <- serve(ctx, configuration(admiralty.NewMemoryStore(), untouchedKeys{t}, lifetimes),
+		keys := untouchedKeys{t}
+		ended <- serve(ctx, configuration(admiralty.NewMemoryStore(), keys, lifetimes), keys.SignHandshake,
 			func(ctx context.Context, register func(*grpc.Server)) error {
 				return socket.ServeListener(ctx, listener, register)
 			},
