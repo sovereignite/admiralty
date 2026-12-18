@@ -763,6 +763,29 @@ func (s *Service) AuthorizeSetup(ctx context.Context) error {
 	}, current, now); err != nil {
 		return err
 	}
+	return s.checkLifetimesAndKey(ctx)
+}
+
+// authorizeBeforeOpen refuses what AuthorizeSetup refuses, without the record:
+// Open replaces the record of another identity, so neither a refused caller nor a
+// name that is not that of the identity key may get that far. AuthorizeSetup
+// checks again after Open, with the record.
+func (s *Service) authorizeBeforeOpen(ctx context.Context) error {
+	if isNil(s.config.Policy) {
+		return ErrAuthorizationUnavailable
+	}
+	if _, err := s.config.Policy.Authorize(ctx, AuthorizationIntent{
+		Operation:     OperationCreateDeviceCA,
+		LocalIdentity: s.config.Identity,
+	}); err != nil {
+		return fmt.Errorf("authorize %s: %w", OperationCreateDeviceCA, err)
+	}
+	return s.checkLifetimesAndKey(ctx)
+}
+
+// checkLifetimesAndKey checks that every lifetime is set and that this service's
+// identity is that of the machine's identity key.
+func (s *Service) checkLifetimesAndKey(ctx context.Context) error {
 	if err := s.config.MaximumCertificateLifetimes.check(); err != nil {
 		return err
 	}

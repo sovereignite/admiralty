@@ -308,3 +308,37 @@ func TestThePortSignsWithTheKeyOfTheMachinesCertificate(t *testing.T) {
 		t.Error("the port shows another certificate than the machine's")
 	}
 }
+
+// A wrong name after a restart is refused before the record of the machine is
+// replaced: the owner and the certificates stay.
+func TestCreateDeviceCAWithAnotherNameKeepsTheRecord(t *testing.T) {
+	folder := filepath.Join(t.TempDir(), "admiralty")
+	identity, keys := hsmMachine(t)
+	config := setupConfig(keys)
+	config.Store = fileStore(t, folder)
+	machine := openMachine(t, identity, keys, NewTrustServerForSetup(config))
+	machine.createDeviceCA(t)
+	owner, _ := testIdentity(t)
+	if _, err := machine.adopt(t, owner); err != nil {
+		t.Fatal(err)
+	}
+	before, err := fileStore(t, folder).Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	config.Store = fileStore(t, folder)
+	restarted := openMachine(t, identity, keys, NewTrustServerForSetup(config))
+	other, _ := testIdentity(t)
+	if _, err := restarted.setup.CreateDeviceCA(t.Context(), deviceCARequest(other)); status.Code(err) != codes.InvalidArgument {
+		t.Errorf("CreateDeviceCA() with another name = %v, want InvalidArgument", err)
+	}
+	after, err := fileStore(t, folder).Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Revision != before.Revision || after.Identity != identity || ownerIn(after) != owner.SPIFFEID {
+		t.Errorf("the record changed: revision %d, then %d; identity %v; owner %q",
+			before.Revision, after.Revision, after.Identity, ownerIn(after))
+	}
+}

@@ -113,12 +113,16 @@ func (s *TrustServer) serviceFor(
 		if err != nil {
 			return nil, translateError(err)
 		}
+		// Open replaces the record of another identity, so a refused caller and a
+		// wrong name are refused before it.
+		if err := service.authorizeBeforeOpen(ctx); err != nil {
+			return nil, translateError(err)
+		}
 		if err := service.Open(ctx); err != nil {
 			return nil, translateError(err)
 		}
 	}
-	// A refused caller neither sets this machine's identity nor learns it. The next
-	// call with another identity replaces the record that Open has started.
+	// A refused caller neither sets this machine's identity nor learns it.
 	if err := service.AuthorizeSetup(ctx); err != nil {
 		return nil, translateError(err)
 	}
