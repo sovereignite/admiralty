@@ -84,13 +84,14 @@ func serve(
 	})
 }
 
-// lifetimes are one year for the device root CA, 90 days for the two CAs below it
-// and 24 hours for the machine's own certificate.
+// lifetimes are one year for the device root CA, 90 days for the two CAs below it,
+// and 24 hours for the machine's own certificate and for that of the owner's device.
 var lifetimes = admiralty.CertificateLifetimes{
-	RootCA:    365 * 24 * time.Hour,
-	IssuingCA: 90 * 24 * time.Hour,
-	MeshCA:    90 * 24 * time.Hour,
-	Device:    24 * time.Hour,
+	RootCA:       365 * 24 * time.Hour,
+	IssuingCA:    90 * 24 * time.Hour,
+	MeshCA:       90 * 24 * time.Hour,
+	Device:       24 * time.Hour,
+	DeviceClient: 24 * time.Hour,
 }
 
 // configuration is that of the trust service. The public snapshot builder and the

@@ -23,15 +23,18 @@ const (
 	OperationCreateDeviceCA Operation = "create-device-ca"
 	// OperationIssueMeshCA is for the CA of the cluster's mesh, whose key is made in
 	// the cluster.
-	OperationIssueMeshCA          Operation = "issue-mesh-ca"
-	OperationListRelationships    Operation = "list-relationships"
-	OperationAdopt                Operation = "adopt"
-	OperationRevokeRelationship   Operation = "revoke-relationship"
-	OperationInitializeCA         Operation = "initialize-ca"
-	OperationInitializeIssuingCA  Operation = "initialize-issuing-ca"
-	OperationIssueMTLSCertificate Operation = "issue-mtls-certificate"
-	OperationRevokeCertificate    Operation = "revoke-certificate"
-	OperationFederate             Operation = "federate"
+	OperationIssueMeshCA Operation = "issue-mesh-ca"
+	// OperationIssueDeviceCertificate is for the client certificate of a device's
+	// key, which the device makes.
+	OperationIssueDeviceCertificate Operation = "issue-device-certificate"
+	OperationListRelationships      Operation = "list-relationships"
+	OperationAdopt                  Operation = "adopt"
+	OperationRevokeRelationship     Operation = "revoke-relationship"
+	OperationInitializeCA           Operation = "initialize-ca"
+	OperationInitializeIssuingCA    Operation = "initialize-issuing-ca"
+	OperationIssueMTLSCertificate   Operation = "issue-mtls-certificate"
+	OperationRevokeCertificate      Operation = "revoke-certificate"
+	OperationFederate               Operation = "federate"
 )
 
 // OwnershipRole is the explicit authority held by one adopted principal.
@@ -103,6 +106,8 @@ type CertificateLifetimes struct {
 	MeshCA time.Duration
 	// Device is for the machine's own certificate.
 	Device time.Duration
+	// DeviceClient is for the client certificate of the owner's device.
+	DeviceClient time.Duration
 }
 
 // check names every lifetime that is not set. The key manager keeps the first
@@ -118,6 +123,7 @@ func (l CertificateLifetimes) check() error {
 		{"issuing CA", l.IssuingCA},
 		{"mesh CA", l.MeshCA},
 		{"device certificate", l.Device},
+		{"device client certificate", l.DeviceClient},
 	} {
 		if lifetime.value <= 0 {
 			missing = append(missing, lifetime.name)
@@ -147,12 +153,18 @@ func (l CertificateLifetimes) Validate() error {
 			)
 		}
 	}
-	if l.IssuingCA > 0 && l.Device > l.IssuingCA/3 {
-		return fmt.Errorf(
-			"the device certificate's lifetime of %s is longer than a third of the issuing CA's of %s",
-			l.Device,
-			l.IssuingCA,
-		)
+	for _, below := range []struct {
+		name  string
+		value time.Duration
+	}{{"device", l.Device}, {"device client", l.DeviceClient}} {
+		if l.IssuingCA > 0 && below.value > l.IssuingCA/3 {
+			return fmt.Errorf(
+				"the %s certificate's lifetime of %s is longer than a third of the issuing CA's of %s",
+				below.name,
+				below.value,
+				l.IssuingCA,
+			)
+		}
 	}
 	return nil
 }
@@ -167,6 +179,8 @@ func (l CertificateLifetimes) of(operation Operation) time.Duration {
 		return l.MeshCA
 	case OperationIssueMTLSCertificate:
 		return l.Device
+	case OperationIssueDeviceCertificate:
+		return l.DeviceClient
 	default:
 		return 0
 	}

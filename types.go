@@ -496,6 +496,7 @@ func validateCertificates(snapshot Snapshot) error {
 				pending.Operation != OperationInitializeIssuingCA &&
 				pending.Operation != OperationIssueMTLSCertificate &&
 				pending.Operation != OperationIssueMeshCA &&
+				pending.Operation != OperationIssueDeviceCertificate &&
 				pending.Operation != OperationFederate) {
 			return errors.New("pending certificate authorization is invalid")
 		}

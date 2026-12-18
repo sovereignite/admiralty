@@ -170,6 +170,23 @@ func (s *TrustServer) IssueMeshCA(
 	return &pb.IssueMeshCAResponse{CertificateChainDer: chain}, nil
 }
 
+// IssueDeviceCertificate returns a client certificate for the key of the owner's
+// device, and that of the issuing CA.
+func (s *TrustServer) IssueDeviceCertificate(
+	ctx context.Context,
+	req *pb.IssueDeviceCertificateRequest,
+) (*pb.IssueDeviceCertificateResponse, error) {
+	service, err := s.openedOrRecorded(ctx)
+	if err != nil {
+		return nil, err
+	}
+	chain, err := service.IssueDeviceCertificate(ctx, req.GetCertificateRequestDer())
+	if err != nil {
+		return nil, translateError(err)
+	}
+	return &pb.IssueDeviceCertificateResponse{CertificateChainDer: chain}, nil
+}
+
 // AdoptDevice makes the application the owner of a machine that has none. The owner
 // gets the same answer again, and everybody else is refused. sovereignite-setup
 // calls it with the name that the application has proven to it.
@@ -375,6 +392,7 @@ func translateError(err error) error {
 		return status.Error(codes.AlreadyExists, err.Error())
 	case errors.Is(err, ErrStaleGeneration),
 		errors.Is(err, ErrNoDeviceCA),
+		errors.Is(err, ErrNoOwner),
 		errors.Is(err, ErrCertificateLifetimeUnset):
 		return status.Error(codes.FailedPrecondition, err.Error())
 	case errors.Is(err, ErrPublicationUnavailable),

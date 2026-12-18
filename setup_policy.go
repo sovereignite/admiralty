@@ -16,11 +16,13 @@ import (
 // Authorize in the same call.
 const setupGrantLifetime = time.Minute
 
-// SetupPolicy authorizes three calls, and denies every other operation.
+// SetupPolicy authorizes four calls, and denies every other operation.
 //
-// CreateDeviceCA with its three certificates, IssueMeshCA and AdoptDevice are for a
-// caller on this machine's own socket: sovereignite-admiralty.socket gives that
-// socket to root alone, and sovereignite-setup and drydock run as root.
+// CreateDeviceCA with its three certificates, IssueMeshCA, IssueDeviceCertificate
+// and AdoptDevice are for a caller on this machine's own socket:
+// sovereignite-admiralty.socket gives that socket to root alone, and
+// sovereignite-setup and drydock run as root. sovereignite-setup asks for a device's
+// certificate only for the owner.
 //
 // AdoptDevice names the application that becomes the owner. sovereignite-setup has
 // checked before that the application has the key of that name, and that it is on the
@@ -46,7 +48,8 @@ func (p SetupPolicy) Authorize(
 		OperationInitializeCA,
 		OperationInitializeIssuingCA,
 		OperationIssueMTLSCertificate,
-		OperationIssueMeshCA:
+		OperationIssueMeshCA,
+		OperationIssueDeviceCertificate:
 	case OperationAdopt:
 		if intent.Peer.Identity() == (DeviceIdentity{}) {
 			return AuthorizationGrant{}, ErrNotAuthorized

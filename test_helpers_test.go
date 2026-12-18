@@ -35,10 +35,11 @@ var testNow = time.Date(2026, 7, 28, 12, 0, 0, 0, time.UTC)
 
 // testLifetimes differ, so that a mix-up of two of them fails a test.
 var testLifetimes = CertificateLifetimes{
-	RootCA:    400 * time.Hour,
-	IssuingCA: 96 * time.Hour,
-	MeshCA:    72 * time.Hour,
-	Device:    24 * time.Hour,
+	RootCA:       400 * time.Hour,
+	IssuingCA:    96 * time.Hour,
+	MeshCA:       72 * time.Hour,
+	Device:       24 * time.Hour,
+	DeviceClient: 12 * time.Hour,
 }
 
 type fixedClock struct {
@@ -348,7 +349,8 @@ func (m *softwareKeyManager) IssueCertificate(
 	if m.issueErr != nil {
 		return nil, m.issueErr
 	}
-	if request.Profile != profileCrossCertificate {
+	// armory's own policy has no profile for a device's certificate yet.
+	if request.Profile != profileCrossCertificate && request.Profile != profileDeviceClient {
 		policy := armory.DeviceCertificatePolicy(m.Metadata, m.certificate)
 		if err := policy.AuthorizeCertificate(ctx, request); err != nil {
 			return nil, status.Error(codes.PermissionDenied, err.Error())

@@ -20,6 +20,8 @@ var (
 	// document rendering remains unresolved.
 	ErrPublicationSchemaUnavailable = errors.New("public trust-state schema builder is unavailable")
 	// ErrNoDeviceCA means that the machine has no device root CA yet.
+	// ErrNoOwner means that the machine has no owner yet.
+	ErrNoOwner    = errors.New("the machine has no owner yet")
 	ErrNoDeviceCA = errors.New("the device CA has not been created")
 	// ErrCertificateRequest means that the request for the mesh CA's certificate
 	// cannot be used.

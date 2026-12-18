@@ -19,7 +19,7 @@ import (
 const day = 24 * time.Hour
 
 // yearly are the lifetimes cmd/admiralty uses.
-var yearly = CertificateLifetimes{RootCA: 365 * day, IssuingCA: 90 * day, MeshCA: 90 * day, Device: day}
+var yearly = CertificateLifetimes{RootCA: 365 * day, IssuingCA: 90 * day, MeshCA: 90 * day, Device: day, DeviceClient: day}
 
 // renewingMachine is a machine whose setup calls CreateDeviceCA.
 type renewingMachine struct {

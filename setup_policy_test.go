@@ -39,6 +39,7 @@ var setupOperations = []Operation{
 	OperationInitializeIssuingCA,
 	OperationIssueMTLSCertificate,
 	OperationIssueMeshCA,
+	OperationIssueDeviceCertificate,
 }
 
 func callerContext(address net.Addr) context.Context {
@@ -107,17 +108,19 @@ func TestSetupPolicyMakesAnApplicationTheOwner(t *testing.T) {
 
 // incompleteLifetimes maps what an error has to name to the lifetimes without it.
 func incompleteLifetimes() map[string]CertificateLifetimes {
-	noRoot, noIssuing, noMesh, noDevice := testLifetimes, testLifetimes, testLifetimes, testLifetimes
+	noRoot, noIssuing, noMesh, noDevice, noClient := testLifetimes, testLifetimes, testLifetimes, testLifetimes, testLifetimes
 	noRoot.RootCA = 0
 	noIssuing.IssuingCA = 0
 	noMesh.MeshCA = 0
 	noDevice.Device = -time.Hour
+	noClient.DeviceClient = 0
 	return map[string]CertificateLifetimes{
-		"device root CA":     noRoot,
-		"issuing CA":         noIssuing,
-		"mesh CA":            noMesh,
-		"device certificate": noDevice,
-		"device root CA, issuing CA, mesh CA, device certificate": {},
+		"device root CA":            noRoot,
+		"issuing CA":                noIssuing,
+		"mesh CA":                   noMesh,
+		"device certificate":        noDevice,
+		"device client certificate": noClient,
+		"device root CA, issuing CA, mesh CA, device certificate, device client certificate": {},
 	}
 }
 

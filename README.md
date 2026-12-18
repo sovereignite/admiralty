@@ -19,9 +19,9 @@ certificate trusts the root and needs the issuing CA's certificate with it. The
 program asks the `armory` service for keys and certificates over its socket and
 never opens the TPM or HSM.
 
-`SetupPolicy` authorizes `CreateDeviceCA`, `IssueMeshCA` and `AdoptDevice` for a
-caller on that socket, which the socket unit gives to root alone. Every other
-operation is refused. Every call is authorized before it gets an answer. The IPNS name and peer ID must be those of `armory`'s identity key,
+`SetupPolicy` authorizes `CreateDeviceCA`, `IssueMeshCA`, `IssueDeviceCertificate`
+and `AdoptDevice` for a caller on that socket, which the socket unit gives to root
+alone. Every other operation is refused. Every call is authorized before it gets an answer. The IPNS name and peer ID must be those of `armory`'s identity key,
 because `armory` keeps the first root certificate with the name it has. An error of
 `armory` has the code `Internal` and starts with `armory:` and the code `armory`
 answered with. Only if the user has to prepare or unlock the key hardware first, the
@@ -44,13 +44,22 @@ gets a PKCS #10 request, from which only the key is used. The same key gets the 
 certificate until that has passed two thirds of its life, also after a restart and
 while `armory` is locked.
 
+`IssueDeviceCertificate` signs a client certificate for the key of the owner's
+device with the issuing CA, through `armory`'s profile `sovereignite-device-client-v1`.
+`sovereignite-setup` calls it for `Setup.GetProfile`, which only the owner may call,
+and a machine without an owner refuses it. The device makes its P-256 key and sends a
+PKCS #10 request, from which only the key is used. The certificate's only name is the
+SPIFFE ID of that key. It returns the certificate and that of the issuing CA. Every
+call signs a new certificate for the same key, and the record keeps none of them.
+
 The TCP port that `NetworkPort.OpenPort` opens is the old one for the user's
 application. It answers no call any more.
 
 The lifetimes of the certificates are separate values, `lifetimes` in
 `cmd/admiralty/main.go`: 365 days for the device root CA, 90 days for the issuing CA
-and for the mesh CA, 24 hours for the machine's own. The program does not start with
-a lifetime longer than a third of that of the certificate above it.
+and for the mesh CA, 24 hours for the machine's own and for that of the owner's
+device. The program does not start with a lifetime longer than a third of that of
+the certificate above it.
 
 The machine renews its own three by calling `CreateDeviceCA` again. A certificate that
 has passed two thirds of its life is renewed with the same key, the root first.

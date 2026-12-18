@@ -1310,7 +1310,8 @@ func (s *Service) reserveCertificate(
 		case OperationInitializeCA,
 			OperationInitializeIssuingCA,
 			OperationIssueMTLSCertificate,
-			OperationIssueMeshCA:
+			OperationIssueMeshCA,
+			OperationIssueDeviceCertificate:
 			return now.After(old.AppliedAt.Add(s.config.MaximumGrantLifetime))
 		default:
 			return false
