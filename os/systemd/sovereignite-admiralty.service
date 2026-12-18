@@ -15,9 +15,7 @@ StateDirectory=sovereignite/admiralty
 StateDirectoryMode=0700
 # The network reaches AdoptDevice on one TCP port, with an IPv6 socket that also
 # takes IPv4 connections. The kernel picks the port, and nobody knows the caller's
-# address before, so there is no IPAddressDeny= here. AF_NETLINK is for the list of
-# the machine's interfaces: without an owner, only the network of the network card
-# may call.
+# address before, so there is no IPAddressDeny= here.
 SocketBindDeny=any
 SocketBindAllow=ipv6:tcp
 NoNewPrivileges=yes
@@ -27,6 +25,6 @@ ProtectHome=yes
 ProtectKernelModules=yes
 ProtectKernelTunables=yes
 ProtectSystem=strict
-RestrictAddressFamilies=AF_UNIX AF_INET6 AF_NETLINK
+RestrictAddressFamilies=AF_UNIX AF_INET6
 RestrictSUIDSGID=yes
 LockPersonality=yes

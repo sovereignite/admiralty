@@ -251,8 +251,7 @@ func TestSocketUnitAdmitsOnlyRoot(t *testing.T) {
 }
 
 // The record has to survive a restart, so systemd has to keep its folder. The
-// application has to reach the port, so systemd has to allow an IPv6 socket on it
-// and the list of the machine's interfaces.
+// application has to reach the port, so systemd has to allow an IPv6 socket on it.
 func TestServiceUnitKeepsTheRecordAndAllowsThePort(t *testing.T) {
 	unit, err := os.ReadFile("../../os/systemd/sovereignite-admiralty.service")
 	if err != nil {
@@ -264,7 +263,7 @@ func TestServiceUnitKeepsTheRecordAndAllowsThePort(t *testing.T) {
 		"StateDirectory=" + folder,
 		"StateDirectoryMode=0700",
 		"SocketBindAllow=ipv6:tcp",
-		"RestrictAddressFamilies=AF_UNIX AF_INET6 AF_NETLINK",
+		"RestrictAddressFamilies=AF_UNIX AF_INET6",
 	} {
 		if !slices.Contains(lines, want) {
 			t.Errorf("the unit has no %s", want)
