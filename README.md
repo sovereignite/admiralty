@@ -38,6 +38,16 @@ record and asks nobody, so it also answers before the machine has a name and whi
 `armory` is locked. `GetMachineCertificate` returns the machine's certificate and
 that of the issuing CA for the other services.
 
+The cluster's IPFS node calls `GetOwner` on `/run/sovereignite/cluster/admiralty.sock`
+(`sovereignite-admiralty-cluster.socket`), for the owner's IPNS name: the trust domain
+of the owner's SPIFFE ID. The kubernetes machine has `/run/sovereignite/cluster` bound
+in. Only `GetOwner` answers there, over mutual TLS: `admiralty` shows the machine's
+certificate with the issuing CA's, and `armory` signs the handshake. A caller proves
+itself with its certificate of the cluster's mesh, one below the device root CA for
+`spiffe://<the machine's trust domain>/ns/ipfs/sa/ipfs`, and every other caller is
+refused. Until `CreateDeviceCA` gave the running program the machine's certificates,
+every handshake there fails.
+
 `IssueMeshCA` signs the CA of the cluster's mesh with the device root CA, for
 `drydock`. The mesh CA's key is made in the cluster and stays there, and `admiralty`
 gets a PKCS #10 request, from which only the key is used. The same key gets the same
@@ -94,8 +104,9 @@ creates group-writable temp directories and the security checks reject them.
 
 ## Deploy
 
-`os/systemd/sovereignite-admiralty.{socket,service}` are the systemd units. The
-program runs only under them.
+`os/systemd/sovereignite-admiralty.{socket,service}` and
+`os/systemd/sovereignite-admiralty-cluster.socket` are the systemd units. The program
+runs only under them.
 
 `kubernetes/sovereignite.io/admiralty/` and `.ko.yaml` are from an earlier version
 and do not work: the DaemonSet passes arguments that the program refuses, and

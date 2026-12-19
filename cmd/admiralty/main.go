@@ -4,24 +4,29 @@
 
 // Command admiralty answers the sovereignite.v1.Trust calls on the socket
 // systemd passes to it (sovereignite-admiralty.socket). It asks the Keys service for
-// keys, certificates and signatures and never opens the TPM.
+// keys, certificates and signatures and never opens the TPM. On the cluster's socket
+// (sovereignite-admiralty-cluster.socket) it answers only Trust.GetOwner, over mutual
+// TLS with the caller's mesh certificate.
 package main
 
 import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
+	"github.com/coreos/go-systemd/v22/activation"
 	"github.com/sovereignite/admiralty"
 	"github.com/sovereignite/armory"
 	"github.com/sovereignite/signal/network"
 	"github.com/sovereignite/signal/socket"
 	pb "github.com/sovereignite/signal/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 )
 
 // recordPath is admiralty's own record. It matches StateDirectory= in
@@ -44,6 +49,10 @@ func run(arguments []string, path string) error {
 	if err := lifetimes.Validate(); err != nil {
 		return err
 	}
+	host, cluster, err := listeners()
+	if err != nil {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -60,17 +69,50 @@ func run(arguments []string, path string) error {
 		ctx,
 		configuration(record, armory.NewClient(keys), lifetimes),
 		network.Sign(pb.NewKeysClient(keys)),
-		socket.Serve,
+		host,
+		cluster,
 	)
 }
 
-// serve answers calls on the Unix socket until ctx ends. OpenPort opens the old
-// network port, which answers no call. sign is armory's SignHandshake.
+// clusterSocket is the name of the cluster's socket (FileDescriptorName=).
+const clusterSocket = "cluster"
+
+// listeners returns the sockets that systemd passed: the host services' and, if it was
+// passed, the cluster's.
+func listeners() (host, cluster net.Listener, err error) {
+	named, err := activation.ListenersWithNames()
+	if err != nil {
+		return nil, nil, fmt.Errorf("the sockets systemd passes: %w", err)
+	}
+	for name, sockets := range named {
+		for _, listener := range sockets {
+			if listener == nil {
+				continue
+			}
+			target := &host
+			if name == clusterSocket {
+				target = &cluster
+			}
+			if *target != nil {
+				return nil, nil, fmt.Errorf("systemd passed more than one socket for %q", name)
+			}
+			*target = listener
+		}
+	}
+	if host == nil {
+		return nil, nil, socket.ErrNotActivated
+	}
+	return host, cluster, nil
+}
+
+// serve answers calls on the host's Unix socket until ctx ends, and on the cluster's
+// socket if there is one. OpenPort opens the old network port, which answers no call.
+// sign is armory's SignHandshake.
 func serve(
 	ctx context.Context,
 	config admiralty.ServiceConfig,
 	sign func(ctx context.Context, key, transcriptHash []byte) ([]byte, error),
-	onSocket func(context.Context, func(*grpc.Server)) error,
+	host, cluster net.Listener,
 ) error {
 	trust := admiralty.NewTrustServerForSetup(config)
 	port, err := trust.NewPort(sign)
@@ -78,7 +120,24 @@ func serve(
 		return err
 	}
 	defer port.Close()
-	return onSocket(ctx, func(server *grpc.Server) {
+	// The cluster's IPFS node proves itself with mutual TLS. admiralty shows the
+	// machine's certificate, and armory signs the handshake.
+	if cluster != nil {
+		clusterServer := grpc.NewServer(
+			grpc.Creds(credentials.NewTLS(trust.ClusterTLS(sign))),
+			grpc.ConnectionTimeout(admiralty.ClusterLimit),
+		)
+		pb.RegisterTrustServer(clusterServer, trust.NewClusterServer())
+		go func() {
+			if err := clusterServer.Serve(cluster); err != nil {
+				slog.Error("admiralty stopped answering the cluster", "error", err)
+			}
+		}()
+		defer clusterServer.Stop()
+	} else {
+		slog.Warn("systemd passed no cluster socket: the cluster's IPFS node does not reach admiralty")
+	}
+	return socket.ServeListener(ctx, host, func(server *grpc.Server) {
 		pb.RegisterTrustServer(server, trust)
 		pb.RegisterNetworkPortServer(server, port)
 	})

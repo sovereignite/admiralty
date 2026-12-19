@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"net"
 	"os"
@@ -25,6 +26,7 @@ import (
 	pb "github.com/sovereignite/signal/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -288,11 +290,7 @@ func TestTheNetworkPortOpensOnceAndClosesAtTheEnd(t *testing.T) {
 	ended := make(chan error, 1)
 	go func() {
 		keys := untouchedKeys{t}
-		ended <- serve(ctx, configuration(admiralty.NewMemoryStore(), keys, lifetimes), keys.SignHandshake,
-			func(ctx context.Context, register func(*grpc.Server)) error {
-				return socket.ServeListener(ctx, listener, register)
-			},
-		)
+		ended <- serve(ctx, configuration(admiralty.NewMemoryStore(), keys, lifetimes), keys.SignHandshake, listener, nil)
 	}()
 	connection, err := socket.DialPath(path)
 	if err != nil {
@@ -338,5 +336,116 @@ func TestTheNetworkPortOpensOnceAndClosesAtTheEnd(t *testing.T) {
 			_ = application.Close()
 			t.Errorf("%s is still open", address)
 		}
+	}
+}
+
+// unitLines returns the lines of a unit in os/systemd that start with key=, without it.
+func unitLines(t *testing.T, name, key string) []string {
+	t.Helper()
+	unit, err := os.ReadFile("../../os/systemd/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var values []string
+	for line := range strings.Lines(string(unit)) {
+		if value, ok := strings.CutPrefix(strings.TrimSpace(line), key+"="); ok {
+			values = append(values, value)
+		}
+	}
+	return values
+}
+
+// The cluster's socket reaches the program under the name that it looks for, and the
+// kubernetes machine has /run/sovereignite/cluster bound in.
+func TestClusterSocketUnitPassesTheClusterSocket(t *testing.T) {
+	const unit = "sovereignite-admiralty-cluster.socket"
+	for key, want := range map[string][]string{
+		"ListenStream":       {"/run/sovereignite/cluster/admiralty.sock"},
+		"FileDescriptorName": {clusterSocket},
+		"Service":            {"sovereignite-admiralty.service"},
+		"WantedBy":           {"sockets.target"},
+	} {
+		if got := unitLines(t, unit, key); !slices.Equal(got, want) {
+			t.Errorf("%s in %s = %v, want %v", key, unit, got, want)
+		}
+	}
+	want := []string{"sovereignite-admiralty.socket sovereignite-admiralty-cluster.socket"}
+	if got := unitLines(t, "sovereignite-admiralty.service", "Sockets"); !slices.Equal(got, want) {
+		t.Errorf("Sockets = %v, want %v", got, want)
+	}
+}
+
+// The program answers the host's services on its socket and TLS on the cluster's
+// socket.
+func TestTheProgramTakesTheClusterSocket(t *testing.T) {
+	directory, err := os.MkdirTemp("", "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.RemoveAll(directory) }()
+	var files []*os.File
+	for _, name := range []string{"host.sock", "cluster.sock"} {
+		path := filepath.Join(directory, name)
+		listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = listener.Close() }()
+		file, err := listener.File()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = file.Close() }()
+		files = append(files, file)
+	}
+	record := filepath.Join(directory, "trust.json")
+	want := commitOwner(t, record)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	program := exec.CommandContext(ctx, os.Args[0])
+	program.Env = append(os.Environ(),
+		recordVariable+"="+record,
+		"LISTEN_FDS=2",
+		"LISTEN_FDNAMES=sovereignite-admiralty.socket:"+clusterSocket,
+	)
+	program.ExtraFiles = files
+	program.Stderr = os.Stderr
+	if err := program.Start(); err != nil {
+		t.Fatal(err)
+	}
+	host, err := socket.DialPath(filepath.Join(directory, "host.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = host.Close() }()
+	owner, err := pb.NewTrustClient(host).GetOwner(ctx, &emptypb.Empty{})
+	if err != nil || owner.GetOwnerSpiffeId() != want {
+		t.Errorf("GetOwner() on the host's socket = %v, %v, want %q", owner, err, want)
+	}
+	// The program answers TLS there: with no machine certificate yet, it refuses the
+	// handshake with an alert instead of letting the call wait.
+	cluster, err := grpc.NewClient(
+		"unix://"+filepath.Join(directory, "cluster.sock"),
+		grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{
+			MinVersion:         tls.VersionTLS13,
+			InsecureSkipVerify: true,
+		})),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cluster.Close() }()
+	clusterCtx, clusterCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer clusterCancel()
+	answer, err := pb.NewTrustClient(cluster).GetOwner(clusterCtx, &emptypb.Empty{})
+	if err == nil || !strings.Contains(err.Error(), "remote error: tls") {
+		t.Errorf("GetOwner() on the cluster's socket before CreateDeviceCA = %v, %v, want a TLS alert", answer, err)
+	}
+	if err := program.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if err := program.Wait(); err != nil {
+		t.Fatalf("the program ended with %v", err)
 	}
 }

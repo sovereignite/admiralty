@@ -13,6 +13,7 @@ replace github.com/sovereignite/galley => ../galley
 replace github.com/sovereignite/anchor => ../anchor
 
 require (
+	github.com/coreos/go-systemd/v22 v22.8.0
 	github.com/ipfs/go-cid v0.6.2
 	github.com/libp2p/go-libp2p v0.53.0
 	github.com/multiformats/go-multiaddr v0.16.1
@@ -26,7 +27,6 @@ require (
 )
 
 require (
-	github.com/coreos/go-systemd/v22 v22.8.0 // indirect
 	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1 // indirect
 	github.com/godbus/dbus/v5 v5.2.4 // indirect
 	github.com/google/go-tpm v0.9.8 // indirect

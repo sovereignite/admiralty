@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+# The cluster's workloads call admiralty here: the kubernetes machine has
+# /run/sovereignite/cluster bound in, and a pod mounts the socket. Anyone may
+# connect; a caller proves itself with its mesh certificate over mutual TLS, and
+# admiralty answers only spiffe://<trust domain>/ns/ipfs/sa/ipfs: the cluster's IPFS
+# node, which reads the owner's IPNS record. It answers Trust.GetOwner only.
+[Unit]
+Description=Sovereignite trust socket for the cluster
+# The Kubernetes machine boots the same /usr; these services belong to the host.
+ConditionVirtualization=!container
+
+[Socket]
+ListenStream=/run/sovereignite/cluster/admiralty.sock
+SocketMode=0666
+DirectoryMode=0755
+FileDescriptorName=cluster
+Service=sovereignite-admiralty.service
+
+[Install]
+WantedBy=sockets.target

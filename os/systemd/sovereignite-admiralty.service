@@ -1,13 +1,18 @@
 # SPDX-License-Identifier: GPL-2.0-only
 
-# Started by sovereignite-admiralty.socket on the first call.
+# Started by sovereignite-admiralty.socket or sovereignite-admiralty-cluster.socket on
+# the first call.
 [Unit]
 Description=Sovereignite trust and adoption service
-Requires=sovereignite-admiralty.socket
+Requires=sovereignite-admiralty.socket sovereignite-admiralty-cluster.socket
+After=sovereignite-admiralty.socket sovereignite-admiralty-cluster.socket
 Requires=sovereignite-armory.socket
 After=sovereignite-armory.socket
 
 [Service]
+# The host's services call admiralty on sovereignite-admiralty.socket, the cluster's
+# IPFS node on sovereignite-admiralty-cluster.socket.
+Sockets=sovereignite-admiralty.socket sovereignite-admiralty-cluster.socket
 ExecStart=/usr/bin/sovereignite-admiralty
 UMask=0077
 # admiralty's own record, with the machine's owner. No other service reads it.
